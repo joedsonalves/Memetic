@@ -1,0 +1,325 @@
+"""The engine: ladders, trailing stops and the guards, wired to real prices.
+
+Paper and live differ in exactly one line - whether an order is submitted - so
+everything here runs identically either way. A paper mode with its own rules
+teaches nothing about what live mode will do, and this project's entire
+purpose is to learn something before any money is at risk.
+
+The order of a cycle is decided by what a delay costs:
+
+1. **Price and exit first.** A trailing stop that is late costs the difference
+   between the peak and the fall, and this strategy's whole claim is that the
+   losses stay small.
+2. **Then guard.** A token whose pool has drained should stop receiving
+   entries before the next one is sized, not after.
+3. **Then enter.** Being late to an entry costs one trade out of many.
+
+**A stale price closes nothing.** A feed that stopped and a market that went
+quiet produce the same unchanged number, and only one of them is a price
+somebody would pay. Closing a position against the other is selling into a
+quote that does not exist.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from . import guard, ladder as ladder_mod, prices, screen, store, trail
+from .ladder import Ladder, Rung
+
+
+# --- turning rows into the objects that hold the rules ------------------
+
+def load_ladder(conn: sqlite3.Connection, row: dict, s: Any) -> Ladder:
+    """Rebuild a ladder and its rungs from storage.
+
+    The arithmetic lives in `ladder.py` and nowhere else, so the engine works
+    with the real object rather than re-deriving compounding from SQL - which
+    is how two subtly different versions of the same rule end up in one
+    codebase.
+    """
+    built = Ladder(
+        token=row["token"],
+        opening_stake=row["opening_stake"],
+        max_rungs=int(row["max_rungs"] or 0),
+        max_wins=int(row["max_wins"] or 0),
+        floor_pct=float(s.ladder_floor_pct or 0),
+        max_stake=float(s.stake_max_sol or 0),
+        rug_return_pct=float(s.rug_return_pct or 0),
+        stopped=row["stopped"] or "",
+        abandoned=row["abandoned"] or "",
+    )
+    for r in store.rows(conn, "SELECT * FROM rungs WHERE ladder_id = ? ORDER BY idx",
+                        (row["id"],)):
+        built.rungs.append(Rung(index=r["idx"], stake=r["stake"],
+                                result=r["result"], fees=r["fees"],
+                                reason=r["reason"]))
+    return built
+
+
+def save_ladder(conn: sqlite3.Connection, ladder_id: int, built: Ladder) -> None:
+    store.update(conn, "ladders", {
+        "next_stake": built.next_stake,
+        "wins": built.wins,
+        "losses": built.losses,
+        "realized": built.realized,
+        "fees_paid": built.fees_paid,
+        "stopped": built.stopped,
+        "abandoned": built.abandoned,
+        "closed_at": store.now() if (built.stopped or built.abandoned) else None,
+    }, "id = ?", (ladder_id,))
+
+
+def event(conn: sqlite3.Connection, ladder_id: int, kind: str,
+          detail: str = "", amount: float = 0.0) -> None:
+    store.insert(conn, "ladder_events", {
+        "ladder_id": ladder_id, "at": store.now(), "kind": kind,
+        "detail": detail[:400], "amount": amount})
+
+
+# --- opening ------------------------------------------------------------
+
+def ensure_ladder(conn: sqlite3.Connection, s: Any, observation: dict) -> dict | None:
+    """The token's ladder for today, created if this is the first entry.
+
+    One ladder per token per day, enforced by the schema rather than by
+    remembering to check - a second ladder in the same token would compound
+    two stakes in parallel and quietly double the exposure.
+    """
+    token = observation["token"]
+    if store.is_abandoned(conn, token):
+        return None
+
+    existing = store.row(conn, "SELECT * FROM ladders WHERE token = ? AND day = ?",
+                         (token, store.today()))
+    if existing:
+        return existing
+
+    opening = float(s.bankroll_sol) * float(s.stake_pct) / 100
+    if s.stake_max_sol:
+        opening = min(opening, float(s.stake_max_sol))
+    if opening <= 0:
+        return None
+
+    ladder_id = store.insert(conn, "ladders", {
+        "token": token, "symbol": observation.get("symbol") or "",
+        "day": store.today(), "opened_at": store.now(),
+        "opening_stake": round(opening, 9), "next_stake": round(opening, 9),
+        "max_rungs": int(s.max_entries_per_token or 0),
+        "max_wins": int(s.max_wins_per_token or 0),
+        "trail_pct": float(s.trail_pct or 0),
+        "paper": 0 if s.live_trading else 1,
+    })
+    event(conn, ladder_id, "opened",
+          f"{observation.get('symbol') or token[:8]} at "
+          f"${observation.get('liquidity') or 0:,.0f} liquidity", opening)
+    return store.row(conn, "SELECT * FROM ladders WHERE id = ?", (ladder_id,))
+
+
+def open_rung(conn: sqlite3.Connection, s: Any, row: dict, price: float) -> int | None:
+    """Commit the next entry at `price`. Returns the rung id, or None."""
+    built = load_ladder(conn, row, s)
+    if built.why_not() or price <= 0:
+        return None
+
+    rung = built.open()
+    rung_id = store.insert(conn, "rungs", {
+        "ladder_id": row["id"], "idx": rung.index, "stake": rung.stake,
+        "entry_price": price, "qty": rung.stake / price,
+        "opened_at": store.now(),
+        # The peak starts at entry. That is what makes one trailing order also
+        # the stop-loss, and starting it anywhere else breaks both jobs.
+        "peak_price": price, "last_price": price, "priced_at": store.now(),
+    })
+    save_ladder(conn, row["id"], built)
+    event(conn, row["id"], "entry",
+          f"#{rung.index} staked {rung.stake:.6g} SOL at {price:.8g}", rung.stake)
+    return rung_id
+
+
+# --- pricing and exiting ------------------------------------------------
+
+def open_rungs(conn: sqlite3.Connection) -> list[dict]:
+    return store.rows(
+        conn,
+        "SELECT r.*, l.token, l.symbol, l.trail_pct, l.id AS lid "
+        "FROM rungs r JOIN ladders l ON l.id = r.ladder_id "
+        "WHERE r.result IS NULL")
+
+
+def close_rung(conn: sqlite3.Connection, s: Any, rung_row: dict,
+               price: float, reason: str, stop_price: float = 0.0) -> dict:
+    """Settle an entry at `price` and compound the result into the ladder.
+
+    `stop_price` is where the trail *should* have fired. Recording both is the
+    point: the first live cycle exited at -9.15% on a 5% trail because the
+    price gapped between polls, and a trail only bounds a loss as tightly as
+    the feed refreshes. Guessing that gap later is impossible; measuring it now
+    is one column.
+    """
+    ladder_row = store.row(conn, "SELECT * FROM ladders WHERE id = ?",
+                           (rung_row["lid"],))
+    built = load_ladder(conn, ladder_row, s)
+
+    returned = rung_row["qty"] * price
+    fees = rung_row["stake"] * float(s.fee_pct or 0) / 100
+    built.close(returned=returned, fees=fees, reason=reason)
+    settled = built.rungs[-1]
+
+    gap = ((price - stop_price) / stop_price * 100) if stop_price else 0.0
+    store.update(conn, "rungs", {
+        "result": settled.result, "fees": fees, "exit_price": price,
+        "closed_at": store.now(), "reason": reason,
+        "last_price": price, "priced_at": store.now(),
+        "stop_price": stop_price, "gap_pct": round(gap, 4),
+    }, "id = ?", (rung_row["id"],))
+    save_ladder(conn, ladder_row["id"], built)
+
+    event(conn, ladder_row["id"], "exit",
+          f"#{settled.index} {reason} at {price:.8g} -> {settled.result:.6g} SOL "
+          f"({(settled.multiple - 1) * 100:+.2f}%)", settled.pnl)
+
+    if built.abandoned:
+        store.abandon_token(conn, ladder_row["token"], built.abandoned)
+        event(conn, ladder_row["id"], "abandoned", built.abandoned)
+
+    return {"rung": settled, "ladder": built}
+
+
+def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
+    """Price every open entry in one batch and close whatever triggered."""
+    rungs = open_rungs(conn)
+    if not rungs:
+        return []
+
+    ticks = prices.fetch({r["token"] for r in rungs})
+    prices.save(conn, ticks.values())
+    done: list[str] = []
+
+    for rung_row in rungs:
+        tick = ticks.get(rung_row["token"])
+        if tick is None:
+            # No price this pass. Holding is the only honest answer - a
+            # missing price is not a fall.
+            continue
+
+        peak = max(rung_row["peak_price"] or 0, tick.price)
+        store.update(conn, "rungs",
+                     {"peak_price": peak, "last_price": tick.price,
+                      "priced_at": tick.at}, "id = ?", (rung_row["id"],))
+
+        watcher = trail.Trail(entry=rung_row["entry_price"],
+                              pct=float(rung_row["trail_pct"] or 0),
+                              peak=peak)
+        if watcher.pct and watcher.update(tick.price):
+            result = close_rung(conn, s, rung_row, tick.price, "trailing stop",
+                                stop_price=watcher.stop)
+            done.append(f"{rung_row['symbol'] or rung_row['token'][:8]} "
+                        f"#{rung_row['idx']} stopped at {tick.price:.8g} "
+                        f"({(result['rung'].multiple - 1) * 100:+.2f}%)")
+            continue
+
+        if s.max_hold_min:
+            age_min = (store.now() - rung_row["opened_at"]) / 60
+            if age_min >= float(s.max_hold_min):
+                result = close_rung(conn, s, rung_row, tick.price, "time stop")
+                done.append(f"{rung_row['symbol'] or rung_row['token'][:8]} "
+                            f"#{rung_row['idx']} timed out at {age_min:.0f}min "
+                            f"({(result['rung'].multiple - 1) * 100:+.2f}%)")
+    return done
+
+
+# --- guarding running ladders -------------------------------------------
+
+def run_guards(conn: sqlite3.Connection, s: Any, observed: dict[str, dict]) -> list[str]:
+    """Stop or abandon ladders whose token has gone wrong.
+
+    Runs on the screener's fresh observations, so it costs no extra call: the
+    same hundred-token read that finds new candidates also re-checks every
+    token already being traded.
+    """
+    floor = screen.floor_from(s)
+    stopped: list[str] = []
+    for row in store.rows(conn, "SELECT * FROM ladders WHERE closed_at IS NULL"):
+        observation = observed.get(row["token"])
+        if not observation:
+            continue
+        verdict = guard.check_open_ladder(observation, floor)
+        if verdict.ok:
+            continue
+        if verdict.abandon:
+            store.update(conn, "ladders", {"abandoned": verdict.detail[:300],
+                                           "closed_at": store.now()},
+                         "id = ?", (row["id"],))
+            store.abandon_token(conn, row["token"], verdict.detail)
+            event(conn, row["id"], "abandoned", verdict.detail)
+            stopped.append(f"{row['symbol'] or row['token'][:8]}: {verdict.detail}")
+    return stopped
+
+
+# --- entering -----------------------------------------------------------
+
+def deployed(conn: sqlite3.Connection) -> float:
+    row = store.row(conn, "SELECT COALESCE(SUM(stake), 0) AS total FROM rungs "
+                          "WHERE result IS NULL")
+    return (row or {}).get("total") or 0.0
+
+
+def realized_today(conn: sqlite3.Connection) -> float:
+    row = store.row(conn, "SELECT COALESCE(SUM(realized), 0) AS total FROM ladders "
+                          "WHERE day = ?", (store.today(),))
+    return (row or {}).get("total") or 0.0
+
+
+def run_entries(conn: sqlite3.Connection, s: Any,
+                candidates: list[dict]) -> list[str]:
+    """Open what the floor allows, inside the day's limits."""
+    opened: list[str] = []
+
+    loss = realized_today(conn)
+    if s.max_daily_loss_sol and loss <= -abs(float(s.max_daily_loss_sol)):
+        return [f"daily loss limit reached ({loss:+.4g} SOL) - no more entries"]
+
+    live_ladders = store.rows(
+        conn, "SELECT token FROM ladders WHERE closed_at IS NULL AND day = ?",
+        (store.today(),))
+    open_tokens = {r["token"] for r in live_ladders}
+
+    for observation in candidates:
+        if (s.max_open_tokens and len(open_tokens) >= int(s.max_open_tokens)
+                and observation["token"] not in open_tokens):
+            break
+
+        row = ensure_ladder(conn, s, observation)
+        if not row:
+            continue
+        built = load_ladder(conn, row, s)
+        if built.why_not():
+            continue
+
+        price = observation.get("price")
+        if not price or price <= 0:
+            tick = prices.fetch_one(observation["token"])
+            price = tick.price if tick else 0
+        if not price:
+            store.refuse(conn, "no_price", token=observation["token"],
+                         detail="no usable price to enter at")
+            continue
+
+        rung_id = open_rung(conn, s, row, float(price))
+        if rung_id:
+            open_tokens.add(observation["token"])
+            opened.append(f"{observation.get('symbol') or observation['token'][:8]} "
+                          f"#{built.rungs_closed + 1} at {float(price):.8g} "
+                          f"staking {built.next_stake:.6g} SOL")
+    return opened
+
+
+def cycle(conn: sqlite3.Connection, s: Any, candidates: list[dict] | None = None,
+          observed: dict[str, dict] | None = None) -> dict:
+    """One pass, in the order a delay costs the most."""
+    exits = run_exits(conn, s)
+    guards = run_guards(conn, s, observed or {})
+    entries = run_entries(conn, s, candidates or [])
+    return {"exits": exits, "guards": guards, "entries": entries}

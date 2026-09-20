@@ -206,3 +206,11 @@ def test_every_refusal_path_carries_a_code():
     for row, expected in cases:
         verdict = screen.judge(screen.observe(row, NOW), s, floor)
         assert verdict.code == expected, f"{expected} got {verdict.code}"
+
+
+def test_a_token_can_be_abandoned_before_it_was_ever_screened(conn):
+    # The bug: abandon_token updated a row the screener was assumed to have
+    # created, so a token rugged by the engine before it was ever screened was
+    # silently not abandoned - and could be bought again.
+    store.abandon_token(conn, "NeverSeenBefore1111111111111111111111111111", "rugged")
+    assert store.is_abandoned(conn, "NeverSeenBefore1111111111111111111111111111")

@@ -150,7 +150,15 @@ CREATE TABLE IF NOT EXISTS rungs (
     exit_price   REAL NOT NULL DEFAULT 0,
     closed_at    INTEGER,
     reason       TEXT NOT NULL DEFAULT '',
-    order_id     TEXT NOT NULL DEFAULT ''
+    order_id     TEXT NOT NULL DEFAULT '',
+    -- Where the trailing stop SHOULD have fired, against where it actually
+    -- filled. The first live cycle closed an entry at -9.15% on a 5% trail,
+    -- because the price gapped between two polls. That difference is the
+    -- number that decides whether this strategy works, so it is stored rather
+    -- than inferred: the trail bounds the loss only as tightly as the feed
+    -- refreshes.
+    stop_price   REAL NOT NULL DEFAULT 0,
+    gap_pct      REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rungs_open ON rungs(result, ladder_id);
 
@@ -178,6 +186,25 @@ CREATE TABLE IF NOT EXISTS refusals (
 );
 CREATE INDEX IF NOT EXISTS idx_refusals_at ON refusals(at DESC);
 CREATE INDEX IF NOT EXISTS idx_refusals_reason ON refusals(reason, at DESC);
+
+-- Every price this bot ever saw. This table IS the chart: moving averages,
+-- volatility, any strategy that comes later is a query over it, and none of
+-- that can be added retroactively to ticks that were never written down.
+--
+-- A hundred tokens priced every five seconds is about 1.7 million rows a day,
+-- so `prices.prune` exists and the retention is an explicit setting rather
+-- than a surprise six weeks from now.
+CREATE TABLE IF NOT EXISTS ticks (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    token     TEXT NOT NULL,
+    at        INTEGER NOT NULL,
+    price     REAL NOT NULL,
+    liquidity REAL,
+    block_id  INTEGER,                       -- how a stale feed is detected
+    source    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ticks_token ON ticks(token, at DESC);
+CREATE INDEX IF NOT EXISTS idx_ticks_at ON ticks(at DESC);
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -264,9 +291,24 @@ def refuse(conn: sqlite3.Connection, reason: str, **fields: Any) -> None:
 
 
 def abandon_token(conn: sqlite3.Connection, token: str, reason: str) -> None:
+    """Take a token off the list for good.
+
+    An upsert rather than an update, and that is not a detail. The first
+    version updated a row the screener was assumed to have created - so a
+    token abandoned by the *engine*, after a rug, when the screener happened
+    never to have recorded it, updated nothing at all. The abandonment
+    silently did not happen and the token could be bought again.
+
+    Anything that refuses a token has to be able to refuse one it is meeting
+    for the first time.
+    """
+    at = now()
     conn.execute(
-        "UPDATE tokens SET abandoned = ?, abandoned_at = ? WHERE token = ?",
-        (reason[:300], now(), token))
+        "INSERT INTO tokens (token, first_seen, last_seen, abandoned, abandoned_at) "
+        "VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(token) DO UPDATE SET abandoned = excluded.abandoned, "
+        "abandoned_at = excluded.abandoned_at, last_seen = excluded.last_seen",
+        (token, at, at, reason[:300], at))
 
 
 def is_abandoned(conn: sqlite3.Connection, token: str) -> str:
