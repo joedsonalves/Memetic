@@ -55,11 +55,11 @@ def test_the_ladder_stops_at_its_floor():
     assert ladder.next_stake < 0.5
 
 
-def test_the_rung_cap_is_respected():
+def test_the_entry_cap_is_respected():
     ladder = Ladder(token="X", opening_stake=1.0, max_rungs=3)
     for _ in range(3):
         ladder.open(); ladder.close_at(1.05)
-    assert "3 rungs used" in ladder.why_not()
+    assert "3 entries used" in ladder.why_not()
     with pytest.raises(ValueError):
         ladder.open()
 
@@ -87,3 +87,85 @@ def test_projection_matches_a_run_of_the_real_thing():
     for _ in range(10):
         ladder.open(); ladder.close_at(1.05)
     assert projected[-1] == pytest.approx(ladder.next_stake, abs=1e-6)
+
+
+# --- counting wins instead of entries -----------------------------------
+
+def test_a_ladder_can_be_capped_by_wins_rather_than_entries():
+    # Fifteen entries includes the losses; fifteen wins is a target. They are
+    # different instructions and this one says which.
+    ladder = Ladder(token="X", opening_stake=1.0, max_rungs=0, max_wins=3)
+    for multiple in (1.05, 0.95, 1.05, 0.95, 1.05):
+        ladder.open()
+        ladder.close_at(multiple)
+    assert ladder.wins == 3
+    assert ladder.losses == 2
+    assert "3 wins reached" in ladder.why_not()
+
+
+def test_losses_do_not_count_against_a_wins_cap():
+    ladder = Ladder(token="X", opening_stake=1.0, max_rungs=0, max_wins=2)
+    for _ in range(6):
+        ladder.open()
+        ladder.close_at(0.95)
+    assert ladder.wins == 0
+    assert ladder.why_not() == ""          # still allowed to try
+
+
+def test_both_caps_can_run_together_and_the_first_one_wins():
+    ladder = Ladder(token="X", opening_stake=1.0, max_rungs=4, max_wins=10)
+    for _ in range(4):
+        ladder.open(); ladder.close_at(1.05)
+    assert "4 entries used" in ladder.why_not()
+
+
+# --- abandoning a token --------------------------------------------------
+
+def test_a_total_loss_abandons_the_token_rather_than_staking_again():
+    # With a 5% trail a losing rung comes back at about 95%. Coming back with
+    # almost nothing means the stop never executed - the token could not be
+    # sold - and staking the remainder into the same trap pays twice for the
+    # same lesson.
+    ladder = Ladder(token="X", opening_stake=1.0)
+    ladder.open()
+    ladder.close_at(0.02, reason="stop did not execute")
+    assert ladder.abandoned
+    assert "could not be sold" in ladder.abandoned
+    with pytest.raises(ValueError):
+        ladder.open()
+
+
+def test_an_ordinary_stopped_out_loss_does_not_abandon():
+    ladder = Ladder(token="X", opening_stake=1.0)
+    ladder.open()
+    ladder.close_at(0.95, reason="trailing stop")
+    assert ladder.abandoned == ""
+    assert ladder.why_not() == ""
+
+
+def test_the_rug_threshold_is_configurable_and_can_be_switched_off():
+    ladder = Ladder(token="X", opening_stake=1.0, rug_return_pct=0)
+    ladder.open()
+    ladder.close_at(0.0)
+    assert ladder.abandoned == ""
+
+
+def test_abandoning_is_not_the_same_as_stopping():
+    # A stopped ladder is finished for the day; an abandoned token is one to
+    # stay away from. Tomorrow should treat them differently.
+    ladder = Ladder(token="X", opening_stake=1.0)
+    ladder.abandon("liquidity drained")
+    assert ladder.abandoned == "liquidity drained"
+    assert ladder.stopped == ""
+    assert "liquidity drained" in ladder.why_not()
+
+
+def test_abandoning_leaves_an_open_rung_alone():
+    # Abandoning means opening nothing new, not walking away from money already
+    # in the market. The trailing stop still governs it.
+    ladder = Ladder(token="X", opening_stake=1.0)
+    rung = ladder.open()
+    ladder.abandon("liquidity drained")
+    assert ladder.open_rung is rung
+    ladder.close_at(1.05)
+    assert ladder.realized > 0
