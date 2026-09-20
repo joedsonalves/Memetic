@@ -242,9 +242,25 @@ PAGE = r"""<!doctype html>
   .note.bad b { color:var(--down); }
   .bar { height:5px; border-radius:3px; background:var(--line); overflow:hidden; margin-top:6px; }
   .bar > i { display:block; height:100%; background:var(--accent); }
-  .info { display:inline-flex; width:15px; height:15px; border-radius:50%; border:1px solid var(--line);
-          color:var(--dim); font-size:10px; font-style:italic; align-items:center;
-          justify-content:center; cursor:help; margin-left:5px; flex:none; }
+  .info { display:inline-flex; width:15px; height:15px; border-radius:50%;
+          border:1px solid var(--line); color:var(--dim); font-size:10px;
+          font-style:italic; align-items:center; justify-content:center;
+          cursor:help; margin-left:5px; flex:none; position:relative;
+          vertical-align:middle; }
+  .info:hover { border-color:var(--accent); color:var(--accent); }
+  /* The bubble, not the browser's own tooltip - readable, themed, and wide
+     enough for a sentence that explains rather than labels. It is only used
+     outside tables: inside one, a scroll container clips it. */
+  .info .tip { display:none; position:absolute; bottom:135%; left:-8px;
+               width:300px; max-width:70vw; background:var(--card);
+               border:1px solid var(--accent); border-radius:9px;
+               padding:9px 11px; font-size:11px; font-style:normal;
+               line-height:1.55; color:var(--text); text-align:left; z-index:60;
+               box-shadow:0 10px 28px rgba(0,0,0,.22); white-space:normal; }
+  .info:hover .tip { display:block; }
+  a.btn { display:inline-block; text-decoration:none; border:1px solid var(--line);
+          border-radius:7px; padding:4px 8px; font-size:11px; color:var(--dim); }
+  a.btn:hover { border-color:var(--accent); color:var(--accent); }
   form.settings { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:12px; }
   .field { background:var(--card); border:1px solid var(--line); border-radius:9px; padding:10px 12px; }
   .field label { display:flex; align-items:center; font-size:11px; color:var(--dim);
@@ -312,7 +328,10 @@ const short = (a) => a ? a.slice(0,4) + "…" + a.slice(-4) : "-";
 const px = (v) => v ? Number(v).toPrecision(5) : "-";
 const ago = (t) => { if (!t) return "-"; const s = Math.max(0, S.now - t);
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s/60) + "m" : Math.floor(s/3600) + "h"; };
-const info = (t) => '<span class="info" title="' + esc(t) + '">i</span>';
+// Outside a table: the styled bubble. Inside one: the browser's own tooltip,
+// because a scroll container clips anything absolutely positioned within it.
+const info = (t) => '<span class="info">i<span class="tip">' + esc(t) + '</span></span>';
+const hint = (t) => '<span class="info" title="' + esc(t) + '">i</span>';
 
 function toast(m) { const e = $("toast"); e.textContent = m; e.classList.add("on");
   clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove("on"), 3000); }
@@ -385,7 +404,11 @@ function renderEntries() {
     '<div class="empty">Nothing open. The runner enters when a token clears the floor.</div>'; return; }
   $("entries").innerHTML = '<div class="scroll"><table><thead><tr>'
     + ["Token", "Entry", "Now", "Peak", "Stop sits at", "From peak", "P&L", "Staked", "Age", ""]
-        .map(h => "<th>" + h + "</th>").join("")
+        .map((h, i) => "<th>" + h
+          + (h === "Stop sits at" ? hint("Where the trailing stop currently sits, and what "
+              + "the position would return if it filled exactly there. The peak starts at "
+              + "entry, so this is the stop-loss too.") : "")
+          + "</th>").join("")
     + "</tr></thead><tbody>" + rows.map(r => "<tr>"
       + "<td><b>" + esc(r.symbol || short(r.token)) + "</b> <span class=\"dim\">#" + r.idx + "</span>"
         + (r.stale ? ' <span class="warn">stale price</span>' : "") + "</td>"
@@ -398,7 +421,12 @@ function renderEntries() {
       + '<td class="' + sign(r.pnl_pct) + '">' + pct(r.pnl_pct) + "</td>"
       + "<td>" + sol(r.stake, 3) + "</td>"
       + '<td class="dim">' + ago(r.opened_at) + "</td>"
-      + '<td><button class="ghost" onclick="closeEntry(' + r.id + ')">close</button></td>'
+      + '<td class="row" style="justify-content:flex-end">'
+        + '<a class="btn" href="https://gmgn.ai/sol/token/' + esc(r.token)
+          + '" target="_blank" rel="noopener noreferrer" title="Open this token\'s chart on GMGN">chart \u2197</a>'
+        + '<button class="ghost" onclick="closeEntry(' + r.id + ')">'
+          + (S.money.live ? "sell" : "close") + '</button>'
+        + '</td>'
       + "</tr>").join("") + "</tbody></table></div>";
 }
 
@@ -406,8 +434,20 @@ function renderLadders() {
   const rows = S.ladders || [];
   if (!rows.length) { $("ladders").innerHTML = '<div class="empty">No ladders today.</div>'; return; }
   $("ladders").innerHTML = '<div class="scroll"><table><thead><tr>'
-    + ["Token", "Opening", "Next stake", "Entries", "W / L", "Realised", "Fees", "State"]
-        .map(h => "<th>" + h + "</th>").join("")
+    + [["Token", ""], ["Opening", "What this token's FIRST entry staked - a "
+        + "percentage of the bankroll at the time it opened."],
+       ["Next stake", "What the NEXT entry in this token will stake: whatever the "
+        + "last one returned. This is the compounding, and it is per token."],
+       ["Entries", "How many entries this ladder has taken today, and how many are "
+        + "still in the market."],
+       ["W / L", "Wins and losses among the entries that have closed."],
+       ["Realised", "Profit taken in this token today, after fees."],
+       ["Fees", ""],
+       ["State", "holding = an entry is open in the market. waiting = the ladder is "
+        + "free and will take its next entry the moment this token clears the floor "
+        + "again, which is checked once every screen interval. stopped or abandoned "
+        + "= it is finished, for the reason shown."]]
+        .map(([h, tip]) => "<th>" + h + (tip ? hint(tip) : "") + "</th>").join("")
     + "</tr></thead><tbody>" + rows.map(l => "<tr>"
       + "<td><b>" + esc(l.symbol || short(l.token)) + "</b></td>"
       + "<td>" + sol(l.opening_stake, 3) + "</td>"
@@ -419,7 +459,8 @@ function renderLadders() {
       + '<td class="dim">' + sol(l.fees_paid) + "</td>"
       + "<td>" + (l.abandoned ? '<span class="down">' + esc(l.abandoned.slice(0,44)) + "</span>"
                 : l.stopped ? '<span class="warn">' + esc(l.stopped.slice(0,44)) + "</span>"
-                : '<span class="dim">running</span>') + "</td>"
+                : l.open_entries ? '<span class="up">holding</span>'
+                : '<span class="dim">waiting for the next entry</span>') + "</td>"
       + "</tr>").join("") + "</tbody></table></div>";
 }
 
@@ -550,7 +591,8 @@ function renderSettings() {
         ? '<select id="set-' + f.key + '">' + f.choices.map(c =>
             '<option value="' + esc(c) + '"' + (String(v) === c ? " selected" : "") + ">"
             + esc(c) + "</option>").join("") + "</select>"
-        : '<input type="' + (f.kind === "text" ? "text" : "number") + '" step="any" id="set-'
+        : '<input type="' + (f.kind === "text" ? "text" : "number")
+          + '" step="' + esc(f.step || "any") + '" id="set-'
           + f.key + '" value="' + esc(v) + '">';
       return '<div class="field"><label>' + esc(f.label)
         + (f.unit ? ' <span class="dim">(' + esc(f.unit) + ")</span>" : "")
@@ -570,7 +612,14 @@ async function saveSettings() {
 }
 
 async function closeEntry(id) {
-  if (!confirm("Close this entry at the current price?")) return;
+  // Worth being exact about what this button does, because the two modes are
+  // genuinely different actions wearing one label.
+  const message = S.money.live
+    ? "Submit a market sell for this entry now?\n\nThis spends real money and "
+      + "cannot be undone."
+    : "Close this paper entry at the current price?\n\nNothing is sent to any "
+      + "exchange - it settles the entry in the ladder at the last price seen.";
+  if (!confirm(message)) return;
   try { await post("/api/close", { rung_id: id }); toast("Closed"); load(); }
   catch (e) { toast(e.message); }
 }
