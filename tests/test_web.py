@@ -60,3 +60,25 @@ def test_every_setting_has_help_text():
     for field in settings.FIELDS:
         assert field.help.strip(), field.key
         assert field.label.strip(), field.key
+
+
+def test_every_numeric_setting_has_a_sensible_step():
+    # Without one the browser steps every number by 1, which on a priority fee
+    # means jumping in whole SOL - about $110 a click.
+    for field in settings.describe():
+        if field["kind"] not in ("int", "float"):
+            continue
+        assert field["step"] != "any", field["key"]
+        assert float(field["step"]) > 0, field["key"]
+
+
+def test_the_priority_fee_steps_in_thousandths_not_whole_sol():
+    fee = next(f for f in settings.describe() if f["key"] == "PRIORITY_FEE")
+    assert float(fee["step"]) <= 0.001
+
+
+def test_tooltips_inside_tables_use_the_native_title():
+    # A styled bubble inside a horizontally scrolling table gets clipped by the
+    # scroll container. Outside one it is the readable option.
+    assert "const hint = (t) =>" in web.PAGE and 'title="' in web.PAGE
+    assert 'class="tip"' in web.PAGE

@@ -96,7 +96,7 @@ def ensure_ladder(conn: sqlite3.Connection, s: Any, observation: dict) -> dict |
     if existing:
         return existing
 
-    opening = float(s.bankroll_sol) * float(s.stake_pct) / 100
+    opening = effective_bankroll(conn, s) * float(s.stake_pct) / 100
     if s.stake_max_sol:
         opening = min(opening, float(s.stake_max_sol))
     if opening <= 0:
@@ -259,6 +259,31 @@ def run_guards(conn: sqlite3.Connection, s: Any, observed: dict[str, dict]) -> l
 
 
 # --- entering -----------------------------------------------------------
+
+def realized_all(conn: sqlite3.Connection) -> float:
+    row = store.row(conn, "SELECT COALESCE(SUM(result - stake - fees), 0) AS total "
+                          "FROM rungs WHERE result IS NOT NULL")
+    return (row or {}).get("total") or 0.0
+
+
+def effective_bankroll(conn: sqlite3.Connection, s: Any) -> float:
+    """The bankroll a new ladder is sized against.
+
+    A ladder compounds *within* a token - each entry stakes what the last one
+    returned. But the account has to compound too, or the two halves disagree:
+    a token's third entry would grow while the first entry of the *next* token
+    stayed pinned to the day-one figure forever.
+
+    So the opening stake is measured against the starting bankroll plus
+    everything realised since. Losses lower it exactly as wins raise it; a
+    percentage that only ever grows is a ratchet, and a ratchet sizes up
+    hardest right after the drawdown that should be sizing it down.
+    """
+    base = float(s.bankroll_sol or 0)
+    if not s.compound_bankroll:
+        return base
+    return max(0.0, base + realized_all(conn))
+
 
 def deployed(conn: sqlite3.Connection) -> float:
     row = store.row(conn, "SELECT COALESCE(SUM(stake), 0) AS total FROM rungs "

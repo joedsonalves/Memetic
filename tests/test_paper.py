@@ -187,3 +187,45 @@ def test_a_clean_fill_has_no_gap(conn, monkeypatch):
     feed(monkeypatch, 0.95)
     paper.run_exits(conn, s)
     assert store.row(conn, "SELECT gap_pct FROM rungs")["gap_pct"] == pytest.approx(0.0)
+
+
+# --- the bankroll compounds too, not just the ladder --------------------
+
+def test_a_new_ladder_sizes_against_the_grown_bankroll(conn, monkeypatch):
+    # The ladder compounds within a token. Without this, the first entry of
+    # the NEXT token stayed pinned to the day-one figure forever, so the two
+    # halves of the same idea disagreed.
+    s = make_settings(bankroll_sol=100, stake_pct=1, trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 0.50)                    # a big loss, realised
+    paper.run_exits(conn, s)
+
+    assert paper.realized_all(conn) < 0
+    assert paper.effective_bankroll(conn, s) < 100
+    paper.run_entries(conn, s, [observation(token="SECOND", symbol="TWO")])
+    second = store.row(conn, "SELECT stake FROM rungs WHERE ladder_id = "
+                             "(SELECT id FROM ladders WHERE token = 'SECOND')")
+    assert second["stake"] < 1.0               # sized off the smaller account
+
+
+def test_a_win_raises_the_next_tokens_opening_stake(conn, monkeypatch):
+    s = make_settings(bankroll_sol=100, stake_pct=1, trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 3.0)
+    paper.run_exits(conn, s)                   # peak moves
+    feed(monkeypatch, 2.8)
+    paper.run_exits(conn, s)                   # stops out well up
+    assert paper.effective_bankroll(conn, s) > 100
+    paper.run_entries(conn, s, [observation(token="SECOND", symbol="TWO")])
+    second = store.row(conn, "SELECT stake FROM rungs WHERE ladder_id = "
+                             "(SELECT id FROM ladders WHERE token = 'SECOND')")
+    assert second["stake"] > 1.0
+
+
+def test_compounding_can_be_switched_off(conn, monkeypatch):
+    s = make_settings(bankroll_sol=100, stake_pct=1, trail_pct=5, fee_pct=0,
+                      compound_bankroll=False)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 0.50)
+    paper.run_exits(conn, s)
+    assert paper.effective_bankroll(conn, s) == 100
