@@ -45,10 +45,23 @@ class Floor:
 
 @dataclass(frozen=True)
 class Verdict:
-    """What to do about a token right now."""
+    """What to do about a token right now.
+
+    `code` and `detail` are separate, and the reason is worth stating because
+    the first version got it wrong. The detail carries the numbers - "liquidity
+    $4,737 is below the abandon line" - which is what I want to read about one
+    token. The code is stable - `liquidity_drained` - which is what makes "how
+    many did that floor cost me" a GROUP BY rather than a hundred rows
+    differing only in a dollar figure.
+    """
     ok: bool
-    reason: str = ""
+    detail: str = ""
     abandon: bool = False       # not merely "not now" but "not again"
+    code: str = ""
+
+    @property
+    def reason(self) -> str:
+        return self.detail
 
     def __bool__(self) -> bool:
         return self.ok
@@ -64,7 +77,7 @@ def check_entry(token: dict, floor: Floor) -> Verdict:
     """
     liquidity = token.get("liquidity")
     if liquidity is None:
-        return Verdict(False, "liquidity unknown")
+        return Verdict(False, "liquidity unknown", code="liquidity_unknown")
     liquidity = float(liquidity)
 
     if liquidity < floor.abandon_liquidity_usd:
@@ -72,33 +85,35 @@ def check_entry(token: dict, floor: Floor) -> Verdict:
             False,
             f"liquidity ${liquidity:,.0f} is below the abandon line "
             f"${floor.abandon_liquidity_usd:,.0f} - the pool has drained",
-            abandon=True)
+            abandon=True, code="liquidity_drained")
 
     if floor.min_liquidity_usd and liquidity < floor.min_liquidity_usd:
         return Verdict(False, f"liquidity ${liquidity:,.0f} < "
-                              f"${floor.min_liquidity_usd:,.0f}")
+                              f"${floor.min_liquidity_usd:,.0f}",
+                       code="liquidity_thin")
 
     market_cap = token.get("market_cap")
     if floor.min_market_cap_usd:
         if market_cap is None:
-            return Verdict(False, "market cap unknown")
+            return Verdict(False, "market cap unknown", code="market_cap_unknown")
         if float(market_cap) < floor.min_market_cap_usd:
             return Verdict(False, f"market cap ${float(market_cap):,.0f} < "
-                                  f"${floor.min_market_cap_usd:,.0f}")
+                                  f"${floor.min_market_cap_usd:,.0f}",
+                           code="market_cap_small")
 
     age_min = token.get("age_min")
     if floor.min_age_min:
         if age_min is None:
-            return Verdict(False, "age unknown")
+            return Verdict(False, "age unknown", code="age_unknown")
         if float(age_min) < floor.min_age_min:
             return Verdict(False, f"{float(age_min):.1f} min old, floor "
-                                  f"{floor.min_age_min:g} min")
+                                  f"{floor.min_age_min:g} min", code="too_young")
 
     honeypot = token.get("is_honeypot")
     if honeypot in (True, 1, "1", "true"):
-        return Verdict(False, "honeypot", abandon=True)
+        return Verdict(False, "honeypot", abandon=True, code="honeypot")
 
-    return Verdict(True, "ok")
+    return Verdict(True, "ok", code="ok")
 
 
 def check_open_ladder(token: dict, floor: Floor) -> Verdict:
@@ -112,7 +127,8 @@ def check_open_ladder(token: dict, floor: Floor) -> Verdict:
     """
     liquidity = token.get("liquidity")
     if liquidity is None:
-        return Verdict(True, "liquidity unknown - holding, not abandoning")
+        return Verdict(True, "liquidity unknown - holding, not abandoning",
+                       code="liquidity_unknown")
     liquidity = float(liquidity)
 
     if liquidity < floor.abandon_liquidity_usd:
@@ -120,10 +136,11 @@ def check_open_ladder(token: dict, floor: Floor) -> Verdict:
             False,
             f"liquidity fell to ${liquidity:,.0f}, below the abandon line "
             f"${floor.abandon_liquidity_usd:,.0f} - no more entries here",
-            abandon=True)
+            abandon=True, code="liquidity_drained")
 
     if floor.min_liquidity_usd and liquidity < floor.min_liquidity_usd:
         return Verdict(False, f"liquidity ${liquidity:,.0f} has slipped under "
-                              f"the entry floor - pausing, not abandoning")
+                              f"the entry floor - pausing, not abandoning",
+                       code="liquidity_thin")
 
-    return Verdict(True, "ok")
+    return Verdict(True, "ok", code="ok")
