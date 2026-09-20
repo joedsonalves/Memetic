@@ -1,0 +1,11 @@
+.env
+data/*.db
+data/*.db-journal
+data/*.log
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+Memetic-Vault/.obsidian/workspace*.json
+Thumbs.db
+desktop.ini
