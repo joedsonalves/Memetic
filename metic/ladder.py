@@ -15,9 +15,22 @@ what makes that true, and the fees are what threaten it.
 slippage are a large fraction of the result, and a compounding model that
 leaves them out is a model that always works. Every rung records what it paid.
 
-**A ladder can stop itself.** Falling below `floor_pct` of its starting stake
-ends it. Compounding downward forever is how a bankroll dies without any single
-trade looking like the problem.
+**A ladder can stop itself, four ways.** Falling below `floor_pct` of its
+starting stake ends it - compounding downward forever is how a bankroll dies
+without any single trade looking like the problem. Using up its rungs ends it.
+Reaching `max_wins` ends it, which is a different and often better way to
+count: fifteen *entries* includes the losses, while fifteen *wins* is a target.
+And being abandoned ends it, permanently, for a reason outside the arithmetic.
+
+**Abandonment is not stopping.** A ladder that used its rungs is finished for
+the day; an abandoned token is one this bot should not touch again. The two
+deserve different words because they deserve different behaviour tomorrow.
+
+**A rug looks nothing like a loss.** With a 5% trailing stop, a losing rung
+returns about 95% of its stake. A rung that comes back with almost nothing did
+not lose - **it could not sell**, which is a honeypot or a rug, and the correct
+response is to abandon the token rather than to stake the remainder into the
+same trap.
 """
 
 from __future__ import annotations
@@ -51,6 +64,22 @@ class Rung:
             return None
         return self.result / self.stake
 
+    @property
+    def won(self) -> bool:
+        return self.closed and self.result > self.stake
+
+    def looks_rugged(self, rug_return_pct: float) -> bool:
+        """Did this rung fail to sell rather than merely lose?
+
+        The trailing stop bounds an ordinary loss - at 5% a losing rung comes
+        back with about 95% of its stake. Coming back with almost nothing means
+        the stop never executed, and the only thing that stops a stop is a
+        token that cannot be sold.
+        """
+        if not self.closed or not self.stake or not rug_return_pct:
+            return False
+        return (self.result / self.stake) * 100 < rug_return_pct
+
 
 @dataclass
 class Ladder:
@@ -62,11 +91,14 @@ class Ladder:
     """
     token: str
     opening_stake: float
-    max_rungs: int = 15
+    max_rungs: int = 15              # entries, wins and losses alike. 0 = off
+    max_wins: int = 0                # winning rungs. 0 = off
     floor_pct: float = 25.0          # stop if the ladder falls this far
     max_stake: float = 0.0           # 0 = no ceiling on a single rung
+    rug_return_pct: float = 50.0     # a rung returning less than this was a rug
     rungs: list[Rung] = field(default_factory=list)
     stopped: str = ""                # why the ladder ended, '' while it runs
+    abandoned: str = ""              # why this token is off the list for good
 
     # --- state ----------------------------------------------------------
 
@@ -104,17 +136,29 @@ class Ladder:
         return sum(1 for r in self.rungs if r.closed)
 
     @property
+    def wins(self) -> int:
+        return sum(1 for r in self.rungs if r.won)
+
+    @property
+    def losses(self) -> int:
+        return sum(1 for r in self.rungs if r.closed and not r.won)
+
+    @property
     def running(self) -> bool:
         return not self.stopped
 
     def why_not(self) -> str:
         """Why another entry cannot be opened. '' means it can."""
+        if self.abandoned:
+            return self.abandoned
         if self.stopped:
             return self.stopped
         if self.open_rung:
             return "a rung is still open"
         if self.max_rungs and self.rungs_closed >= self.max_rungs:
-            return f"all {self.max_rungs} rungs used"
+            return f"all {self.max_rungs} entries used"
+        if self.max_wins and self.wins >= self.max_wins:
+            return f"{self.wins} wins reached - the target, not the entry count"
         if self.next_stake <= 0:
             return "nothing left to stake"
         if self.floor_pct and self.opening_stake:
@@ -126,6 +170,17 @@ class Ladder:
         return ""
 
     # --- moving it ------------------------------------------------------
+
+    def abandon(self, reason: str) -> None:
+        """Take this token off the list for good.
+
+        Separate from stopping, because the difference matters tomorrow: a
+        ladder that used its entries is done for today, an abandoned token is
+        one to stay away from. The open rung is left alone - abandoning means
+        opening nothing *new*, not walking away from money already committed.
+        The trailing stop still governs whatever is still in the market.
+        """
+        self.abandoned = reason
 
     def open(self) -> Rung:
         """Commit the next entry. Raises if the ladder says it cannot."""
@@ -150,8 +205,18 @@ class Ladder:
         rung.result = max(0.0, round(returned - fees, 9))
         rung.fees = fees
         rung.reason = reason
+
+        # A rung that came back with almost nothing did not lose - it could not
+        # sell. Staking the remainder into the same token would be paying twice
+        # to learn the same thing.
+        if rung.looks_rugged(self.rug_return_pct):
+            self.abandon(
+                f"entry {rung.index} returned {rung.multiple * 100:.0f}% of its "
+                f"stake - the trailing stop never executed, so the token could "
+                f"not be sold")
+
         blocked = self.why_not()
-        if blocked and blocked != "a rung is still open":
+        if blocked and blocked != "a rung is still open" and not self.abandoned:
             self.stopped = blocked
         return rung
 
