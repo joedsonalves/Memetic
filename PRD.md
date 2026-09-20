@@ -87,9 +87,25 @@ next entry in that token is 0.95.
 |---|---|
 | C1 | The stake is `STAKE_PCT` of the bankroll for a token's **first** entry. |
 | C2 | Every subsequent entry in the same token, the same day, stakes **what the previous entry returned**. |
-| C3 | A ladder is capped by `MAX_ENTRIES_PER_TOKEN` (default 15) and by `STAKE_MAX_SOL`. |
+| C3 | A ladder is capped by `MAX_ENTRIES_PER_TOKEN` (default 15), by `MAX_WINS_PER_TOKEN`, and by `STAKE_MAX_SOL`. Whichever binds first ends it. |
+| C3a | **Entries and wins are different caps and both exist.** Fifteen entries is a budget that losses spend; fifteen wins is a target they do not. Measured on alternating ±5%, a wins cap sits in a token roughly twice as long — 29 entries against 15 — so the choice changes exposure, not just bookkeeping. |
 | C4 | **Fees are charged against the ladder, not hidden.** At a 5% target, gas and slippage are a large share of the result, and a compounding model that ignores them is a model that always works. |
 | C5 | A ladder that falls below `LADDER_FLOOR_PCT` of its starting stake stops. Compounding downward forever is how a bankroll dies quietly. |
+
+### 4.1 Abandoning a token
+
+Stopping and abandoning are different states and are stored separately: a
+ladder that used its entries is finished for **today**; an abandoned token is
+one this bot should not touch again. Abandoning opens nothing new — it does
+**not** walk away from an entry already in the market, which stays the trailing
+stop's problem.
+
+| # | Requirement |
+|---|---|
+| A1 | **A total loss abandons the token.** With a 5% trailing stop a losing entry returns about 95% of its stake; one that returns almost nothing means *the stop never executed*, and the only thing that stops a stop is a token that cannot be sold. Any entry returning less than `RUG_RETURN_PCT` (default 50%) of its stake abandons the token by that arithmetic alone — no separate scam detector needed. |
+| A2 | **Liquidity collapse abandons the token.** Checked before *every* entry, not once at the start: a token that cleared $20k an hour ago is not a token that clears it now. |
+| A3 | The entry floor and the abandon floor are **different numbers** (`MIN_LIQUIDITY_USD` and half of it). One number for both abandons and re-enters a token hovering at the boundary, repeatedly. |
+| A4 | A ladder already running is judged more loosely than a new entry: it needs the token to be **sellable**, not attractive. A market cap slipping under a line is no reason to throw away a live position. |
 
 ## 5. Choosing tokens
 
@@ -101,7 +117,8 @@ next entry in that token is 0.95.
 | `MIN_MARKET_CAP_USD` | 50,000 | Below this the book cannot absorb a ladder. |
 | `MIN_AGE_MIN` | 15 | A token under fifteen minutes old has no price history to trail against, and its first minutes are the launch sniper's game, not a day trader's. |
 | `MAX_AGE_HOURS` | 0 (off) | Later, if the data says freshness matters. |
-| Safety | honeypot / rug ratio | Unknown is not a pass. |
+| Safety | honeypot / rug ratio | Unknown is not a pass. A honeypot abandons rather than merely refusing. |
+| `ABANDON_LIQUIDITY_PCT` | 50 | Half the entry floor. Below it the ladder is abandoned, not paused. |
 
 **These numbers are hypotheses, not knowledge.** They are settings, they are
 recorded with every trade, and the point of phase 2 is to replace them with
