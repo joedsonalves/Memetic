@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
-from . import config, paper, prices, screen, settings, signals, store, trail
+from . import config, paper, prices, replay, screen, settings, signals, store, trail
 from .errors import MeticError
 
 _lock = threading.Lock()
@@ -163,6 +163,8 @@ def state(conn: sqlite3.Connection) -> dict:
         "ladders": ladders(conn),
         "refusals": screen.refusal_counts(conn, store.now() - 86400),
         "trail_study": trail_study(conn, s),
+        "rules": replay.score(conn),
+        "rule_rows": replay.per_entry(conn)[:14],
         "noise": noise_study(conn, s),
         "recent_exits": store.rows(
             conn,
@@ -278,6 +280,9 @@ PAGE = r"""<!doctype html>
 
   <h2>Does the trail hold? <span class="dim" id="trail-n"></span></h2>
   <div id="trail"></div>
+
+  <h2>Exit rules, replayed over the same prices <span class="dim" id="rules-n"></span></h2>
+  <div id="rules"></div>
 
   <h2>Noise against the stop</h2>
   <div id="noise"></div>
@@ -437,6 +442,42 @@ function renderTrail() {
     + "</tbody></table></div>";
 }
 
+function renderRules() {
+  const rows = S.rules || [];
+  $("rules-n").textContent = rows.length ? "· " + rows[0].entries + " entries" : "";
+  if (!rows.length) { $("rules").innerHTML =
+    '<div class="empty">Not enough recorded price history yet. Every tick is kept, so '
+    + 'each exit rule can be scored against the same real paths without trading anything.</div>';
+    return; }
+  const cols = rows.map(r => r.rule);
+  const per = S.rule_rows || [];
+  $("rules").innerHTML = '<div class="scroll"><table><thead><tr>'
+    + ["Rule", "Compounded", "Median", "Best", "Worst", "Win rate", "Still open"]
+        .map(h => "<th>" + h + "</th>").join("")
+    + "</tr></thead><tbody>" + rows.map(r => "<tr>"
+      + "<td>" + esc(r.rule) + "</td>"
+      + '<td class="' + (r.compounded > 1 ? "up" : "down") + '"><b>'
+        + r.compounded.toFixed(3) + "x</b></td>"
+      + '<td class="' + sign(r.median_pct) + '">' + pct(r.median_pct) + "</td>"
+      + '<td class="up">' + pct(r.best_pct) + "</td>"
+      + '<td class="down">' + pct(r.worst_pct) + "</td>"
+      + '<td class="dim">' + r.win_rate.toFixed(0) + "%</td>"
+      + '<td class="dim">' + r.still_open + "</td>"
+      + "</tr>").join("") + "</tbody></table></div>"
+    + (per.length
+       ? '<div class="k dim" style="margin:12px 0 8px">Entry by entry, where a total hides the story'
+         + info("One entry can decide the whole comparison. Read this before believing "
+                + "the totals above - a single rug or a single runner moves a compounded "
+                + "figure further than every other row put together.") + "</div>"
+         + '<div class="scroll"><table><thead><tr><th>Token</th>'
+         + cols.map(c => "<th>" + esc(c) + "</th>").join("") + "</tr></thead><tbody>"
+         + per.map(e => "<tr><td><b>" + esc(e.symbol || short(e.token)) + "</b></td>"
+             + cols.map(c => '<td class="' + sign(e.results[c]) + '">'
+                 + pct(e.results[c]) + "</td>").join("") + "</tr>").join("")
+         + "</tbody></table></div>"
+       : "");
+}
+
 function renderNoise() {
   const rows = S.noise || [];
   if (!rows.length) { $("noise").innerHTML =
@@ -538,7 +579,7 @@ async function load() {
   try {
     S = await (await fetch("/api/state")).json();
     renderMoney(); renderStudy(); renderEntries(); renderLadders();
-    renderTrail(); renderNoise(); renderRefusals(); renderExits(); renderSettings();
+    renderTrail(); renderRules(); renderNoise(); renderRefusals(); renderExits(); renderSettings();
   } catch (e) { toast("Could not reach the dashboard: " + e.message); }
 }
 load();
