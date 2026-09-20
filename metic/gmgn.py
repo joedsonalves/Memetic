@@ -27,7 +27,7 @@ import time
 from functools import lru_cache
 from typing import Any
 
-from . import config
+from . import config, store
 from .errors import BadResponse, CliFailed, NotConfigured, RateLimited
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -54,7 +54,13 @@ def _resolve(name: str) -> str:
 
 
 def cooldown_remaining() -> int:
-    return max(0, int(_cooldown_until - time.time()))
+    """Seconds before it is safe to call - across every process sharing this IP.
+
+    The in-memory value alone is not enough: the ban belongs to the address,
+    and the runner, the dashboard and anything run by hand all leave from it.
+    """
+    local = max(0, int(_cooldown_until - time.time()))
+    return max(local, store.shared_cooldown())
 
 
 def _note_rate_limit(payload: str) -> RateLimited:
@@ -62,6 +68,7 @@ def _note_rate_limit(payload: str) -> RateLimited:
     match = re.search(r'"reset_at"\s*:\s*(\d+)', payload)
     reset_at = int(match.group(1)) if match else None
     _cooldown_until = float(reset_at) if reset_at else time.time() + 60
+    store.note_cooldown(_cooldown_until, "gmgn")
     return RateLimited(payload.strip()[:300] or "rate limited", reset_at)
 
 

@@ -218,6 +218,17 @@ CREATE TABLE IF NOT EXISTS ticks (
 CREATE INDEX IF NOT EXISTS idx_ticks_token ON ticks(token, at DESC);
 CREATE INDEX IF NOT EXISTS idx_ticks_at ON ticks(at DESC);
 
+-- The cooldown, shared across processes. GMGN bans an IP, not a process, and
+-- the runner, the dashboard and any script run by hand all leave from the same
+-- one. A cooldown held only in memory lets two of them keep calling while the
+-- third correctly waits - and every call during a ban extends it.
+CREATE TABLE IF NOT EXISTS rate_limit (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    until    INTEGER NOT NULL DEFAULT 0,
+    noted_at INTEGER NOT NULL DEFAULT 0,
+    route    TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -291,6 +302,53 @@ def beat(conn: sqlite3.Connection, error: str = "") -> None:
     # "still broken" long after it recovered.
     conn.execute("UPDATE heartbeat SET last_error = ?, error_at = ? WHERE id = 1",
                  (error[:1000], now() if error else None))
+
+
+def note_cooldown(until: float, route: str = "") -> None:
+    """Tell every other process this IP is in the penalty box.
+
+    Takes the MAX: a ban must never be shortened by a later, smaller claim,
+    because believing a ban is over early is the one mistake that guarantees
+    the next one.
+    """
+    try:
+        conn = connect()
+        try:
+            conn.execute(
+                "INSERT INTO rate_limit (id, until, noted_at, route) "
+                "VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                "until = MAX(rate_limit.until, excluded.until), "
+                "noted_at = excluded.noted_at, route = excluded.route",
+                (int(until), now(), route[:60]))
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def clear_cooldown() -> None:
+    """Drop it outright - a different intention from noting one, with its own
+    name so it cannot happen by accident."""
+    try:
+        conn = connect()
+        try:
+            conn.execute("UPDATE rate_limit SET until = 0 WHERE id = 1")
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def shared_cooldown() -> int:
+    try:
+        conn = connect()
+        try:
+            found = row(conn, "SELECT until FROM rate_limit WHERE id = 1")
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+    return max(0, int((found or {}).get("until", 0) - now()))
 
 
 def refuse(conn: sqlite3.Connection, reason: str, **fields: Any) -> None:
