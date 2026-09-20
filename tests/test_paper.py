@@ -1,0 +1,189 @@
+"""The engine, with the price feed stubbed so the rules are what is tested."""
+
+from __future__ import annotations
+
+import pytest
+
+from metic import paper, prices, screen, store
+from metic.settings import FIELDS, Settings
+
+TOKEN = "EqFG72Z35r8cAV8mKu3UK2L8NUTR1ZNyMr88E4BnwN8Q"
+
+
+def make_settings(**overrides):
+    values = {f.key: f.default for f in FIELDS}
+    values.update({k.upper(): v for k, v in overrides.items()})
+    return Settings(values)
+
+
+@pytest.fixture()
+def conn():
+    connection = store.connect(":memory:")
+    yield connection
+    connection.close()
+
+
+def observation(**overrides):
+    base = {"token": TOKEN, "symbol": "ZEBRA", "liquidity": 60_000,
+            "market_cap": 400_000, "age_min": 90, "price": 1.0,
+            "is_honeypot": 0}
+    base.update(overrides)
+    return base
+
+
+def feed(monkeypatch, price):
+    """Pin the price feed so the test is about the rules, not the market."""
+    monkeypatch.setattr(prices, "fetch", lambda mints: {
+        m: prices.Tick(token=m, price=price, at=store.now()) for m in mints})
+    monkeypatch.setattr(prices, "save", lambda conn, ticks: 0)
+
+
+def test_a_first_entry_stakes_a_percentage_of_the_bankroll(conn):
+    s = make_settings(bankroll_sol=100, stake_pct=1)
+    paper.run_entries(conn, s, [observation()])
+    rung = store.row(conn, "SELECT * FROM rungs")
+    assert rung["stake"] == pytest.approx(1.0)
+    assert rung["entry_price"] == 1.0
+    assert rung["peak_price"] == 1.0          # the peak starts at entry
+
+
+def test_one_ladder_per_token_per_day(conn):
+    # Two ladders would compound two stakes in parallel and double the
+    # exposure without anything looking wrong.
+    s = make_settings()
+    paper.run_entries(conn, s, [observation()])
+    paper.run_entries(conn, s, [observation()])
+    assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 1
+
+
+def test_only_one_entry_is_open_at_a_time(conn):
+    s = make_settings()
+    paper.run_entries(conn, s, [observation()])
+    paper.run_entries(conn, s, [observation()])
+    assert store.row(conn, "SELECT COUNT(*) n FROM rungs WHERE result IS NULL")["n"] == 1
+
+
+def test_a_fall_of_the_trail_closes_the_entry(conn, monkeypatch):
+    s = make_settings(trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 0.94)                   # -6% with no higher peak
+    assert paper.run_exits(conn, s)
+    rung = store.row(conn, "SELECT * FROM rungs")
+    assert rung["result"] == pytest.approx(0.94)
+    assert rung["reason"] == "trailing stop"
+
+
+def test_the_peak_rises_and_the_stop_follows_it(conn, monkeypatch):
+    s = make_settings(trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 1.15)                   # a new peak, no exit
+    assert paper.run_exits(conn, s) == []
+    assert store.row(conn, "SELECT peak_price FROM rungs")["peak_price"] == 1.15
+    feed(monkeypatch, 1.09)                   # 1.15 * 0.95 = 1.0925
+    assert paper.run_exits(conn, s)
+    # +9% on the way out, not +15% and not -5%.
+    assert store.row(conn, "SELECT result FROM rungs")["result"] == pytest.approx(1.09)
+
+
+def test_a_missing_price_closes_nothing(conn, monkeypatch):
+    # A feed that stopped and a market that went quiet are the same number,
+    # and only one of them is a price somebody would pay.
+    s = make_settings(trail_pct=5)
+    paper.run_entries(conn, s, [observation()])
+    monkeypatch.setattr(prices, "fetch", lambda mints: {})
+    monkeypatch.setattr(prices, "save", lambda conn, ticks: 0)
+    assert paper.run_exits(conn, s) == []
+    assert store.row(conn, "SELECT result FROM rungs")["result"] is None
+
+
+def test_the_next_entry_compounds_on_what_came_back(conn, monkeypatch):
+    s = make_settings(bankroll_sol=100, stake_pct=1, trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 1.20)
+    paper.run_exits(conn, s)                  # peak moves, no exit
+    feed(monkeypatch, 1.13)                   # 1.20 * 0.95 = 1.14 -> stops
+    paper.run_exits(conn, s)
+    ladder = store.row(conn, "SELECT next_stake, wins FROM ladders")
+    assert ladder["wins"] == 1
+    assert ladder["next_stake"] == pytest.approx(1.13)
+
+
+def test_a_time_stop_closes_an_entry_that_became_a_hold(conn, monkeypatch):
+    s = make_settings(trail_pct=5, max_hold_min=1, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    conn.execute("UPDATE rungs SET opened_at = opened_at - 600")
+    feed(monkeypatch, 1.01)
+    assert paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT reason FROM rungs")["reason"] == "time stop"
+
+
+def test_a_total_loss_abandons_the_token(conn, monkeypatch):
+    s = make_settings(trail_pct=5, fee_pct=0, rug_return_pct=50)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 0.02)                   # the stop never executed
+    paper.run_exits(conn, s)
+    assert store.is_abandoned(conn, TOKEN)
+    assert store.row(conn, "SELECT abandoned FROM ladders")["abandoned"]
+
+
+def test_an_abandoned_token_gets_no_new_ladder(conn):
+    s = make_settings()
+    store.abandon_token(conn, TOKEN, "rugged earlier")
+    paper.run_entries(conn, s, [observation()])
+    assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 0
+
+
+def test_drained_liquidity_abandons_a_running_ladder(conn):
+    s = make_settings()
+    paper.run_entries(conn, s, [observation()])
+    stopped = paper.run_guards(conn, s, {TOKEN: observation(liquidity=2_000)})
+    assert stopped
+    assert store.is_abandoned(conn, TOKEN)
+
+
+def test_a_running_ladder_survives_a_market_cap_slip(conn):
+    # It needs the token sellable, not attractive.
+    s = make_settings()
+    paper.run_entries(conn, s, [observation()])
+    assert paper.run_guards(conn, s, {TOKEN: observation(market_cap=1_000)}) == []
+
+
+def test_the_daily_loss_limit_stops_new_entries(conn):
+    s = make_settings(max_daily_loss_sol=0.5)
+    paper.run_entries(conn, s, [observation()])
+    conn.execute("UPDATE ladders SET realized = -0.9")
+    result = paper.run_entries(conn, s, [observation(token="OTHER")])
+    assert result and "daily loss limit" in result[0]
+    assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 1
+
+
+def test_fees_come_out_of_what_compounds(conn, monkeypatch):
+    s = make_settings(bankroll_sol=100, stake_pct=1, trail_pct=5, fee_pct=1)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 0.94)
+    paper.run_exits(conn, s)
+    ladder = store.row(conn, "SELECT next_stake, fees_paid FROM ladders")
+    assert ladder["fees_paid"] == pytest.approx(0.01)
+    assert ladder["next_stake"] == pytest.approx(0.93)   # 0.94 - 0.01
+
+
+def test_the_gap_between_where_the_stop_should_fire_and_where_it_filled(conn, monkeypatch):
+    # The first live cycle exited at -9.15% on a 5% trail: the price gapped
+    # between two polls. A trail bounds a loss only as tightly as the feed
+    # refreshes, and that gap is the number that decides whether this works.
+    s = make_settings(trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 0.90)                   # stop was 0.95, it filled at 0.90
+    paper.run_exits(conn, s)
+    rung = store.row(conn, "SELECT stop_price, exit_price, gap_pct FROM rungs")
+    assert rung["stop_price"] == pytest.approx(0.95)
+    assert rung["exit_price"] == pytest.approx(0.90)
+    assert rung["gap_pct"] == pytest.approx(-5.26, abs=0.01)
+
+
+def test_a_clean_fill_has_no_gap(conn, monkeypatch):
+    s = make_settings(trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 0.95)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT gap_pct FROM rungs")["gap_pct"] == pytest.approx(0.0)

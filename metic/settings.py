@@ -133,6 +133,15 @@ FIELDS: tuple[Field, ...] = (
     Field("PRICE_SEC", "Execution", "int", 10, "Price interval",
           "How often open entries are re-priced. The trailing stop is only as "
           "good as this number.", "s"),
+    Field("TICK_KEEP_DAYS", "Execution", "int", 7, "Keep ticks for",
+          "A hundred tokens priced every few seconds is millions of rows a "
+          "day. A week is long enough for any moving average here and short "
+          "enough that the file stays openable. 0 = keep everything.", "d"),
+    Field("STALE_PRICE_SEC", "Execution", "float", 45.0, "Stale after",
+          "A price older than this is not trusted for a trailing stop. A price "
+          "that stopped moving because the market is quiet and one that "
+          "stopped because the feed broke are the same number, and only one of "
+          "them should close a position.", "s"),
     Field("SCREEN_LIMIT", "Execution", "int", 100, "Tokens per screen",
           "How many trending tokens to pull per call. 100 is the maximum and "
           "costs the same as 10."),
