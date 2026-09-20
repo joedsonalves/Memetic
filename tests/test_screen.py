@@ -1,0 +1,208 @@
+"""The screener, and the rule that it records what it refuses."""
+
+from __future__ import annotations
+
+import pytest
+
+from metic import guard, screen, store
+from metic.settings import FIELDS, Settings
+
+
+def make_settings(**overrides):
+    values = {f.key: f.default for f in FIELDS}
+    values.update({k.upper(): v for k, v in overrides.items()})
+    return Settings(values)
+
+
+@pytest.fixture()
+def conn():
+    connection = store.connect(":memory:")
+    yield connection
+    connection.close()
+
+
+def gmgn_row(**overrides):
+    """A row shaped like the one GMGN actually returns."""
+    base = {
+        "address": "EqFG72Z35r8cAV8mKu3UK2L8NUTR1ZNyMr88E4BnwN8Q",
+        "symbol": "ZEBRA", "name": "Zebra",
+        "price": 0.000458326, "liquidity": 61501.6, "market_cap": 443851,
+        "volume": 1220400, "swaps": 15822, "buys": 8838, "sells": 6984,
+        "price_change_percent1m": -14.6, "price_change_percent5m": -13.5,
+        "price_change_percent1h": 195.0,
+        "holder_count": 2337, "top_10_holder_rate": 0.1833,
+        "smart_degen_count": 75, "renowned_count": 7,
+        "sniper_count": 62, "bundler_rate": 0.0973, "bot_degen_rate": 0.5956,
+        "rat_trader_amount_rate": 0, "is_wash_trading": False,
+        "is_honeypot": 0, "rug_ratio": 0.158,
+        "renounced_mint": 1, "renounced_freeze_account": 1, "burn_ratio": 0,
+        "launchpad_platform": "Pump.fun", "creator": "mAQdwbg2EUGLgTfCV",
+        "initial_liquidity": 18674.1, "history_highest_market_cap": 654259,
+        "open_timestamp": 1789939278,
+    }
+    base.update(overrides)
+    return base
+
+
+NOW = 1789939278 + 3600      # an hour after it opened
+
+
+def test_age_is_computed_at_the_moment_of_the_look():
+    # Stored as age rather than as a timestamp because age is what the floor
+    # tests, and a value that must be re-derived to be queried gets queried
+    # wrong.
+    obs = screen.observe(gmgn_row(), NOW)
+    assert obs["age_min"] == pytest.approx(60.0)
+
+
+def test_nothing_from_the_payload_is_thrown_away():
+    obs = screen.observe(gmgn_row(), NOW)
+    assert obs["bundler_rate"] == 0.0973
+    assert obs["sniper_count"] == 62
+    assert obs["smart_degen_count"] == 75
+    assert obs["peak_market_cap"] == 654259
+    assert obs["launchpad"] == "Pump.fun"
+    assert obs["raw"]
+
+
+def test_a_missing_number_is_none_not_zero():
+    # A token with no readable liquidity is not a token with no liquidity.
+    obs = screen.observe(gmgn_row(liquidity=None), NOW)
+    assert obs["liquidity"] is None
+    assert not screen.judge(obs, make_settings(), screen.floor_from(make_settings()))
+
+
+def test_an_unknown_honeypot_flag_stays_unknown():
+    obs = screen.observe(gmgn_row(is_honeypot=None), NOW)
+    assert obs["is_honeypot"] is None
+
+
+# --- the floor -----------------------------------------------------------
+
+def test_a_healthy_token_passes():
+    s = make_settings()
+    obs = screen.observe(gmgn_row(), NOW)
+    assert screen.judge(obs, s, screen.floor_from(s))
+
+
+def test_wash_trading_abandons_the_token():
+    # The manufactured volume is the thing a day trader would be trying to
+    # trade, so it is not a minor flag here.
+    s = make_settings()
+    obs = screen.observe(gmgn_row(is_wash_trading=True), NOW)
+    verdict = screen.judge(obs, s, screen.floor_from(s))
+    assert not verdict.ok and verdict.abandon
+
+
+def test_a_high_rug_ratio_abandons():
+    s = make_settings(max_rug_ratio=0.5)
+    obs = screen.observe(gmgn_row(rug_ratio=0.9), NOW)
+    assert screen.judge(obs, s, screen.floor_from(s)).abandon
+
+
+def test_an_unknown_rug_ratio_does_not_pass():
+    s = make_settings(max_rug_ratio=0.5)
+    obs = screen.observe(gmgn_row(rug_ratio=None), NOW)
+    assert not screen.judge(obs, s, screen.floor_from(s))
+
+
+def test_a_floor_of_zero_switches_that_check_off():
+    # Which is how the wide paper phase gets its sample.
+    s = make_settings(min_liquidity_usd=0, min_market_cap_usd=0,
+                      min_age_min=0, max_rug_ratio=0)
+    obs = screen.observe(gmgn_row(liquidity=900, market_cap=1000), NOW)
+    assert screen.judge(obs, s, screen.floor_from(s))
+
+
+# --- recording -----------------------------------------------------------
+
+def test_a_refused_token_is_recorded_as_fully_as_one_that_passed(conn):
+    # The filters here are guesses, and a log that keeps only the winners can
+    # never be used to question them.
+    s = make_settings()
+    obs = screen.observe(gmgn_row(liquidity=900), NOW)
+    verdict = screen.judge(obs, s, screen.floor_from(s))
+    screen.record(conn, obs, verdict)
+
+    stored = store.rows(conn, "SELECT * FROM observations")
+    assert len(stored) == 1
+    assert stored[0]["passed"] == 0
+    assert stored[0]["liquidity"] == 900
+    assert stored[0]["holder_count"] == 2337     # the full row, not a stub
+    assert stored[0]["verdict"]
+
+
+def test_the_verdict_is_stored_on_the_observation(conn):
+    # So a row can answer "what did the bot think at that moment" without
+    # re-running the floor against settings that have since changed.
+    s = make_settings()
+    obs = screen.observe(gmgn_row(), NOW)
+    screen.record(conn, obs, screen.judge(obs, s, screen.floor_from(s)))
+    assert store.row(conn, "SELECT passed, verdict FROM observations")["passed"] == 1
+
+
+def test_looks_and_passes_accumulate_on_the_token(conn):
+    s = make_settings()
+    for liquidity in (61501.6, 900, 61501.6):
+        obs = screen.observe(gmgn_row(liquidity=liquidity), NOW)
+        screen.record(conn, obs, screen.judge(obs, s, screen.floor_from(s)))
+    token = store.row(conn, "SELECT looks, passes FROM tokens")
+    assert token["looks"] == 3
+    assert token["passes"] == 2
+
+
+def test_an_abandoning_verdict_marks_the_token(conn):
+    s = make_settings()
+    obs = screen.observe(gmgn_row(is_wash_trading=True), NOW)
+    screen.record(conn, obs, screen.judge(obs, s, screen.floor_from(s)))
+    assert store.is_abandoned(conn, obs["token"])
+
+
+# --- the codes, which is what makes the table answerable ----------------
+
+def test_a_refusal_code_is_stable_while_its_detail_carries_the_numbers(conn):
+    # The bug this encodes: embedding the dollar figure in the reason made
+    # every refusal its own group, so "what did my floor cost me" returned a
+    # hundred rows that differed only in a number.
+    s = make_settings()
+    for liquidity in (4_737, 5_710, 6_047):
+        obs = screen.observe(gmgn_row(liquidity=liquidity), NOW)
+        verdict = screen.judge(obs, s, screen.floor_from(s))
+        screen.record(conn, obs, verdict)
+        store.refuse(conn, verdict.code, detail=verdict.detail,
+                     liquidity=obs["liquidity"])
+
+    counts = screen.refusal_counts(conn)
+    assert len(counts) == 1
+    assert counts[0]["reason"] == "liquidity_drained"
+    assert counts[0]["n"] == 3
+    assert "$" in counts[0]["example"]        # the numbers are still there
+
+
+def test_the_code_is_stored_on_the_observation_too(conn):
+    s = make_settings()
+    obs = screen.observe(gmgn_row(liquidity=900), NOW)
+    screen.record(conn, obs, screen.judge(obs, s, screen.floor_from(s)))
+    stored = store.row(conn, "SELECT verdict, verdict_code FROM observations")
+    assert stored["verdict_code"] == "liquidity_drained"
+    assert "$900" in stored["verdict"]
+
+
+def test_every_refusal_path_carries_a_code():
+    s = make_settings(max_top10_rate=0.5, max_age_hours=1)
+    floor = screen.floor_from(s)
+    cases = [
+        (gmgn_row(liquidity=None), "liquidity_unknown"),
+        (gmgn_row(liquidity=900), "liquidity_drained"),
+        (gmgn_row(liquidity=15_000), "liquidity_thin"),
+        (gmgn_row(market_cap=1_000), "market_cap_small"),
+        (gmgn_row(open_timestamp=NOW - 60), "too_young"),
+        (gmgn_row(is_honeypot=1), "honeypot"),
+        (gmgn_row(is_wash_trading=True), "wash_trading"),
+        (gmgn_row(rug_ratio=0.9), "rug_ratio"),
+        (gmgn_row(top_10_holder_rate=0.9), "concentrated"),
+        (gmgn_row(open_timestamp=NOW - 7200), "too_old"),
+    ]
+    for row, expected in cases:
+        verdict = screen.judge(screen.observe(row, NOW), s, floor)
+        assert verdict.code == expected, f"{expected} got {verdict.code}"
