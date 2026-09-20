@@ -1,0 +1,147 @@
+"""The cycle, ordered by what a delay costs.
+
+    price + exit  ->  guard  ->  screen  ->  enter
+
+An exit that is late costs the difference between a peak and a fall, and this
+strategy's entire claim is that the losses stay small - so pricing runs first,
+every pass, and nothing is allowed to delay it. An entry that is late costs one
+trade out of hundreds.
+
+Screening is on its own slower clock because it is a GMGN call and the only one
+in the loop; pricing is Jupiter, which is free and fast enough to run every
+pass. That split is the reason dozens of positions are affordable at all.
+
+    python -m metic.runner --once
+    python -m metic.runner --loop
+"""
+
+from __future__ import annotations
+
+import argparse
+import sqlite3
+import sys
+import time
+from typing import Any
+
+from . import config, gmgn, paper, prices, screen, settings, store
+from .errors import MeticError, RateLimited
+
+#: In-process scheduling, not history - the database has no business knowing
+#: when a timer last fired.
+_last: dict[str, float] = {}
+
+
+def log(message: str) -> None:
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}"
+    print(line, flush=True)
+    try:
+        with config.LOG_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass        # logging must never be why a cycle dies
+
+
+def due(kind: str, every: float, now: float, force: bool = False) -> bool:
+    if force or now - _last.get(kind, 0.0) >= every:
+        _last[kind] = now
+        return True
+    return False
+
+
+def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
+    s = settings.load(conn)
+    error = ""
+    now = time.monotonic()
+
+    try:
+        # 1. Exits. Free, fast, and the only thing here that is urgent.
+        if due("price", float(s.price_sec or 10), now, force):
+            for line in paper.run_exits(conn, s):
+                log(f"  exit   {line}")
+
+        # 2. Screening, on its slower clock. One GMGN call describes a hundred
+        #    tokens, which also re-checks every token already being traded -
+        #    so the guards cost nothing extra.
+        candidates: list[dict] = []
+        observed: dict[str, dict] = {}
+        if due("screen", float(s.screen_sec or 60), now, force):
+            sweep = screen.sweep(conn, s)
+            candidates = sweep["tokens"]
+            observed = {o["token"]: o for o in candidates}
+            log(f"  screen {sweep['seen']} seen, {sweep['passed']} passed, "
+                f"{sweep['refused']} refused")
+
+            for line in paper.run_guards(conn, s, observed):
+                log(f"  guard  {line}")
+
+            for line in paper.run_entries(conn, s, candidates):
+                log(f"  entry  {line}")
+
+        # 3. Housekeeping, rarely. The tick table grows by millions a day.
+        if due("prune", 3600, now, force) and s.tick_keep_days:
+            dropped = prices.prune(conn, int(s.tick_keep_days))
+            if dropped:
+                log(f"  prune  {dropped:,} ticks older than "
+                    f"{int(s.tick_keep_days)} days")
+
+    except RateLimited as exc:
+        error = str(exc)
+        log(f"  ~ rate limited, waiting {gmgn.cooldown_remaining()}s")
+    except MeticError as exc:
+        error = str(exc)
+        log(f"  ! {exc}")
+
+    store.beat(conn, error)
+
+
+def summary(conn: sqlite3.Connection, s: Any) -> str:
+    open_rungs = store.row(
+        conn, "SELECT COUNT(*) n, COALESCE(SUM(stake), 0) staked "
+              "FROM rungs WHERE result IS NULL") or {}
+    closed = store.row(
+        conn, "SELECT COUNT(*) n, COALESCE(SUM(result - stake), 0) pnl "
+              "FROM rungs WHERE result IS NOT NULL") or {}
+    return (f"{open_rungs.get('n', 0)} open ({open_rungs.get('staked', 0):.4g} SOL), "
+            f"{closed.get('n', 0)} closed, {closed.get('pnl', 0):+.4g} SOL realised")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Memetic - the cycle")
+    parser.add_argument("--once", action="store_true", help="one cycle and exit")
+    parser.add_argument("--loop", action="store_true", help="keep cycling")
+    args = parser.parse_args(argv)
+
+    conn = store.connect()
+    s = settings.load(conn)
+
+    if not gmgn.is_configured():
+        log("gmgn-cli has no API key - screening needs it. Run `gmgn-cli config`, "
+            "create the key at gmgn.ai, then `gmgn-cli config --apply <KEY>`")
+        return 2
+
+    live = bool(s.live_trading) and config.ALLOW_LIVE
+    log(f"starting - {'LIVE' if live else 'paper'}, bankroll {s.bankroll_sol:g} SOL, "
+        f"stake {s.stake_pct:g}%, trail {s.trail_pct:g}%, mode {s.mode}")
+    log(f"          {summary(conn, s)}")
+
+    if args.once or not args.loop:
+        cycle(conn, force=True)
+        log(f"  {summary(conn, settings.load(conn))}")
+        return 0
+
+    while True:
+        try:
+            cycle(conn)
+        except KeyboardInterrupt:
+            log(f"stopped - {summary(conn, settings.load(conn))}")
+            return 0
+        except Exception as exc:               # never die quietly
+            log(f"! unexpected: {exc!r}")
+            store.beat(conn, repr(exc))
+        # The loop ticks fast; each piece of work decides for itself whether
+        # its own clock has come round.
+        time.sleep(max(1, int(settings.load(conn).price_sec or 10) // 2))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

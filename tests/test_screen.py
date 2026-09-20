@@ -214,3 +214,42 @@ def test_a_token_can_be_abandoned_before_it_was_ever_screened(conn):
     # silently not abandoned - and could be bought again.
     store.abandon_token(conn, "NeverSeenBefore1111111111111111111111111111", "rugged")
     assert store.is_abandoned(conn, "NeverSeenBefore1111111111111111111111111111")
+
+
+# --- the volume series, which a total cannot show -----------------------
+
+def test_rates_are_measured_between_looks_not_read_off_a_total(conn):
+    s = make_settings()
+    first = screen.observe(gmgn_row(volume=100_000, swaps=1000, buys=600, sells=400), NOW)
+    screen.record(conn, first, screen.judge(first, s, screen.floor_from(s)))
+
+    later = screen.observe(gmgn_row(volume=106_000, swaps=1120, buys=690, sells=430),
+                           NOW + 120)
+    screen.record(conn, later, screen.judge(later, s, screen.floor_from(s)))
+
+    row = store.row(conn, "SELECT * FROM observations ORDER BY id DESC LIMIT 1")
+    assert row["gap_sec"] == 120
+    assert row["volume_rate"] == pytest.approx(3000)     # $6k over two minutes
+    assert row["swaps_rate"] == pytest.approx(60)
+    assert row["buy_share"] == pytest.approx(0.75)       # 90 buys, 30 sells
+
+
+def test_the_first_look_has_no_rate_to_report(conn):
+    s = make_settings()
+    obs = screen.observe(gmgn_row(), NOW)
+    screen.record(conn, obs, screen.judge(obs, s, screen.floor_from(s)))
+    assert store.row(conn, "SELECT gap_sec FROM observations")["gap_sec"] is None
+
+
+def test_a_counter_going_backwards_records_nothing_rather_than_a_negative(conn):
+    # The vendor resetting its window is not the token untrading itself, and a
+    # negative rate would be fiction inside the series this table exists for.
+    s = make_settings()
+    first = screen.observe(gmgn_row(volume=500_000, swaps=9000), NOW)
+    screen.record(conn, first, screen.judge(first, s, screen.floor_from(s)))
+    later = screen.observe(gmgn_row(volume=1_000, swaps=20), NOW + 60)
+    screen.record(conn, later, screen.judge(later, s, screen.floor_from(s)))
+    row = store.row(conn, "SELECT volume_rate, swaps_rate FROM observations "
+                          "ORDER BY id DESC LIMIT 1")
+    assert row["volume_rate"] is None
+    assert row["swaps_rate"] is None

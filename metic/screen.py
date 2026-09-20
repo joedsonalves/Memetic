@@ -166,6 +166,53 @@ def floor_from(s: Any) -> guard.Floor:
     )
 
 
+def rates(conn: sqlite3.Connection, observation: dict) -> dict:
+    """How busy this token has been *since the last look*.
+
+    The fields GMGN returns are running totals - volume and swap counts for the
+    whole day. A total cannot show a token waking up, and waking up is exactly
+    the thing a day trade rides. So each observation also carries the *rate*
+    between it and the previous one: dollars a minute, transactions a minute,
+    and what share of them were buys.
+
+    That is the series a pattern can be found in later. It cannot be derived
+    afterwards from totals alone, because a total that jumped says nothing
+    about when inside the gap it jumped.
+    """
+    previous = store.row(
+        conn,
+        "SELECT seen_at, volume, swaps, buys, sells FROM observations "
+        "WHERE token = ? ORDER BY seen_at DESC LIMIT 1", (observation["token"],))
+    if not previous:
+        return {}
+
+    gap = (observation["seen_at"] or 0) - (previous["seen_at"] or 0)
+    if gap <= 0:
+        return {}
+    minutes = gap / 60
+
+    def rate(key: str) -> float | None:
+        now_value, then = observation.get(key), previous[key]
+        if now_value is None or then is None:
+            return None
+        delta = now_value - then
+        # A counter that went backwards means the vendor reset its window, not
+        # that the token untraded itself. Recording a negative rate would put a
+        # fiction into the series this whole table exists to hold.
+        return round(delta / minutes, 6) if delta >= 0 else None
+
+    buys, sells = rate("buys"), rate("sells")
+    total = (buys or 0) + (sells or 0)
+    return {
+        "gap_sec": gap,
+        "volume_rate": rate("volume"),
+        "swaps_rate": rate("swaps"),
+        "buys_rate": buys,
+        "sells_rate": sells,
+        "buy_share": round(buys / total, 4) if total else None,
+    }
+
+
 def record(conn: sqlite3.Connection, observation: dict,
            verdict: guard.Verdict) -> None:
     """Write the observation and update the token's standing.
@@ -175,7 +222,8 @@ def record(conn: sqlite3.Connection, observation: dict,
     having to re-run the floor against old data and hope the settings have not
     changed since.
     """
-    row = {**observation, "passed": 1 if verdict.ok else 0,
+    row = {**observation, **rates(conn, observation),
+           "passed": 1 if verdict.ok else 0,
            "verdict": verdict.detail[:300], "verdict_code": verdict.code[:40]}
     store.insert(conn, "observations", row)
 

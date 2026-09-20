@@ -58,6 +58,18 @@ CREATE TABLE IF NOT EXISTS observations (
     price_change_5m   REAL,
     price_change_1h   REAL,
 
+    -- What happened BETWEEN this look and the previous one. The running
+    -- totals above say how busy a token has been all day; these say how busy
+    -- it is right now, which is the thing a day trade actually rides. A
+    -- pattern in the volume is only visible as a rate - a 24h total cannot
+    -- show a token waking up.
+    gap_sec           REAL,               -- since the previous observation
+    volume_rate       REAL,               -- USD per minute in that gap
+    swaps_rate        REAL,               -- transactions per minute
+    buys_rate         REAL,
+    sells_rate        REAL,
+    buy_share         REAL,               -- buys / (buys + sells) in the gap
+
     -- who is holding it
     holder_count      INTEGER,
     top10_rate        REAL,
