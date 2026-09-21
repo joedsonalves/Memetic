@@ -28,6 +28,7 @@ from typing import Any
 import hashlib
 
 from . import guard, ladder as ladder_mod, prices, screen, store, trail
+from .errors import MeticError
 from .ladder import Ladder, Rung
 
 
@@ -342,6 +343,17 @@ def run_entries(conn: sqlite3.Connection, s: Any,
         (store.today(),))
     open_tokens = {r["token"] for r in live_ladders}
 
+    # One batched call for every candidate, from the exit feed. Fifty mints
+    # per request, so a hundred candidates is two calls and no token is ever
+    # entered at a price the stop will not recognise.
+    priced: dict = {}
+    if candidates:
+        try:
+            priced = prices.fetch(c["token"] for c in candidates)
+            prices.save(conn, priced.values())
+        except MeticError:
+            return ["the price feed is unreachable - no entries this pass"]
+
     for observation in candidates:
         if (s.max_open_tokens and len(open_tokens) >= int(s.max_open_tokens)
                 and observation["token"] not in open_tokens):
@@ -355,13 +367,19 @@ def run_entries(conn: sqlite3.Connection, s: Any,
         if built.why_not():
             continue
 
-        price = observation.get("price")
-        if not price or price <= 0:
-            tick = prices.fetch_one(observation["token"])
-            price = tick.price if tick else 0
+        # The entry price MUST come from the same feed that will price the
+        # exit. It did not, and that single mismatch invented a fortune: the
+        # screener's price comes from GMGN, the trailing stop reads Jupiter,
+        # and on 14 of 40 tokens those two disagree by more than 1.5x - FCAT
+        # by 31x. Every one of those gaps was booked as profit and then
+        # compounded into the next stake.
+        #
+        # Two rulers cannot measure one trade.
+        tick = priced.get(observation["token"]) if priced else None
+        price = tick.price if tick else 0
         if not price:
             store.refuse(conn, "no_price", token=observation["token"],
-                         detail="no usable price to enter at")
+                         detail="the price feed had nothing for it")
             continue
 
         rung_id = open_rung(conn, s, row, float(price))

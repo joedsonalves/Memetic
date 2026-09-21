@@ -31,6 +31,18 @@ def observation(**overrides):
     return base
 
 
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    """No test reaches the network.
+
+    Entries are priced by the same feed that prices exits, so a test that opens
+    a position touches the feed too. Without this, the suite quietly started
+    making real HTTP calls - slow, flaky, and measuring Jupiter rather than the
+    rules.
+    """
+    feed(monkeypatch, 1.0)
+
+
 def feed(monkeypatch, price):
     """Pin the price feed so the test is about the rules, not the market."""
     monkeypatch.setattr(prices, "fetch", lambda mints: {
@@ -38,7 +50,7 @@ def feed(monkeypatch, price):
     monkeypatch.setattr(prices, "save", lambda conn, ticks: 0)
 
 
-def test_a_first_entry_stakes_a_percentage_of_the_bankroll(conn):
+def test_a_first_entry_stakes_a_percentage_of_the_bankroll(conn, monkeypatch):
     s = make_settings(bankroll_sol=100, stake_pct=1)
     paper.run_entries(conn, s, [observation()])
     rung = store.row(conn, "SELECT * FROM rungs")
@@ -289,3 +301,41 @@ def test_an_ordinary_entry_is_not_tagged(conn):
     s = make_settings()
     paper.run_entries(conn, s, [observation()])
     assert store.row(conn, "SELECT control FROM ladders")["control"] == 0
+
+
+# --- one ruler, not two --------------------------------------------------
+
+def test_the_entry_price_comes_from_the_exit_feed(conn, monkeypatch):
+    # The bug that invented 559,000 SOL: entries were priced by the screener
+    # (GMGN) and exits by the tick feed (Jupiter). On 14 of 40 tokens those
+    # disagreed by more than 1.5x - one by 31x - and every gap was booked as
+    # profit, then compounded into the next stake.
+    feed(monkeypatch, 2.0)                       # the feed says 2.0
+    s = make_settings()
+    paper.run_entries(conn, s, [observation(price=0.05)])   # screener says 0.05
+    rung = store.row(conn, "SELECT entry_price FROM rungs")
+    assert rung["entry_price"] == 2.0            # the feed wins, always
+
+
+def test_no_entry_when_the_feed_has_no_price(conn, monkeypatch):
+    # Better to skip than to enter at a price the stop will not recognise.
+    monkeypatch.setattr(prices, "fetch", lambda mints: {})
+    monkeypatch.setattr(prices, "save", lambda conn, ticks: 0)
+    s = make_settings()
+    paper.run_entries(conn, s, [observation(price=0.05)])
+    assert store.row(conn, "SELECT COUNT(*) n FROM rungs")["n"] == 0
+    assert store.row(conn, "SELECT reason FROM refusals")["reason"] == "no_price"
+
+
+def test_entries_are_priced_in_one_batched_call(conn, monkeypatch):
+    calls = []
+    def counting(mints):
+        mints = list(mints)
+        calls.append(len(mints))
+        return {m: prices.Tick(token=m, price=1.0, at=store.now()) for m in mints}
+    monkeypatch.setattr(prices, "fetch", counting)
+    monkeypatch.setattr(prices, "save", lambda conn, ticks: 0)
+    s = make_settings()
+    paper.run_entries(conn, s, [observation(token=f"T{i}", symbol=f"S{i}")
+                                for i in range(12)])
+    assert len(calls) == 1 and calls[0] == 12
