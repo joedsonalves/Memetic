@@ -166,13 +166,20 @@ def save(conn: sqlite3.Connection, ticks: Iterable[Tick]) -> int:
     price is unchanged by definition - no information is lost, only its
     duplicates. Ticks with no block id (DexScreener) always write; there is no
     block to compare and their cadence is our own.
+
+    The test is `<=`, not `!=`, because the feed sometimes answers out of
+    order: block 449001408 arrived, then 449001403 two seconds later.
+    Blocks only move forward, so a lower one is a staler read of a moment
+    already recorded - and comparing only against the row before would
+    have let that one back in.
     """
     written = 0
     for tick in ticks:
         if tick.block_id is not None:
             last = store.row(conn, "SELECT block_id FROM ticks WHERE token = ? "
                                    "ORDER BY at DESC, id DESC LIMIT 1", (tick.token,))
-            if last and last["block_id"] == tick.block_id:
+            seen = last["block_id"] if last else None
+            if seen is not None and tick.block_id <= seen:
                 continue
         store.insert(conn, "ticks", {
             "token": tick.token, "at": tick.at, "price": tick.price,
