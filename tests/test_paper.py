@@ -133,7 +133,8 @@ def test_a_total_loss_abandons_the_token(conn, monkeypatch):
     s = make_settings(trail_pct=5, fee_pct=0, rug_return_pct=50)
     paper.run_entries(conn, s, [observation()])
     feed(monkeypatch, 0.02)                   # the stop never executed
-    paper.run_exits(conn, s)
+    paper.run_exits(conn, s)                  # one reading: held, not acted on
+    paper.run_exits(conn, s)                  # a second agrees - now it is real
     assert store.is_abandoned(conn, TOKEN)
     assert store.row(conn, "SELECT abandoned FROM ladders")["abandoned"]
 
@@ -224,7 +225,8 @@ def test_a_win_raises_the_next_tokens_opening_stake(conn, monkeypatch):
     s = make_settings(bankroll_sol=100, stake_pct=1, trail_pct=5, fee_pct=0)
     paper.run_entries(conn, s, [observation()])
     feed(monkeypatch, 3.0)
-    paper.run_exits(conn, s)                   # peak moves
+    paper.run_exits(conn, s)                   # a 3x in one tick waits
+    paper.run_exits(conn, s)                   # confirmed, so the peak moves
     feed(monkeypatch, 2.8)
     paper.run_exits(conn, s)                   # stops out well up
     assert paper.effective_bankroll(conn, s) > 100
@@ -339,3 +341,48 @@ def test_entries_are_priced_in_one_batched_call(conn, monkeypatch):
     paper.run_entries(conn, s, [observation(token=f"T{i}", symbol=f"S{i}")
                                 for i in range(12)])
     assert len(calls) == 1 and calls[0] == 12
+
+
+# --- one tick is one reading --------------------------------------------
+
+def test_a_violent_tick_is_held_until_a_second_agrees(conn, monkeypatch):
+    # SCAM printed 15.8x for nine seconds. A trailing stop that believed it
+    # would have raised its peak to a price with no bid behind it, then sold a
+    # healthy position at a "loss" measured from that fantasy.
+    s = make_settings(trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 15.8)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT peak_price FROM rungs")["peak_price"] == 1.0
+    feed(monkeypatch, 1.0)                     # the spike retraced: never real
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT peak_price FROM rungs")["peak_price"] == 1.0
+    assert store.row(conn, "SELECT closed_at FROM rungs")["closed_at"] is None
+
+
+def test_a_confirmed_move_is_acted_on(conn, monkeypatch):
+    # The guard filters evidence, not size. A real 15x is why these tokens are
+    # traded at all, and it costs exactly one polling interval.
+    s = make_settings(trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 15.8)
+    paper.run_exits(conn, s)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT peak_price FROM rungs")["peak_price"] == 15.8
+
+
+def test_ordinary_movement_is_never_delayed(conn, monkeypatch):
+    s = make_settings(trail_pct=5, fee_pct=0)
+    paper.run_entries(conn, s, [observation()])
+    feed(monkeypatch, 1.4)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT peak_price FROM rungs")["peak_price"] == 1.4
+
+
+def test_the_confirming_tick_must_actually_agree():
+    # A second wild reading that disagrees with the first is not confirmation;
+    # it is two bad quotes.
+    assert paper.confirmed(1.0, 1.2, 0) is True          # ordinary
+    assert paper.confirmed(1.0, 15.8, 0) is False        # first sighting
+    assert paper.confirmed(1.0, 15.8, 15.0) is True      # agrees
+    assert paper.confirmed(1.0, 15.8, 0.05) is False     # disagrees

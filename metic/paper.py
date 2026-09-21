@@ -192,6 +192,39 @@ def close_rung(conn: sqlite3.Connection, s: Any, rung_row: dict,
     return {"rung": settled, "ladder": built}
 
 
+#: A single tick that moves a position this far is not acted on until the next
+#: tick agrees with it. The 15.8x SCAM quote lasted nine seconds and nobody
+#: could have traded it; a trailing stop that believed it would have raised its
+#: peak to a fantasy and then sold the position at a "loss" against it.
+CONFIRM_RATIO = 3.0
+
+#: How close the confirming tick must come to the suspect one to confirm it.
+CONFIRM_TOLERANCE = 2.0
+
+
+def confirmed(last: float, price: float, suspect: float) -> bool:
+    """Should this price be acted on, or held for one pass?
+
+    A violent move is real far more often than not, so this is not a filter on
+    size - it is a filter on *evidence*. One tick is one reading; two readings
+    that agree are a price. The cost is a single polling interval of delay on a
+    genuine move, and a genuine move of this size is past every stop level
+    anyway: the fill lands where the bid is, not where the stop was.
+
+    The benefit is that a quote nobody could trade at never sets a peak and
+    never closes a position. Both directions matter. A fake spike up inflates
+    the peak, so the next normal tick reads as a collapse from it and sells a
+    healthy position. A fake collapse books the loss directly.
+    """
+    if last <= 0 or price <= 0:
+        return True
+    if max(price / last, last / price) < CONFIRM_RATIO:
+        return True            # ordinary movement, nothing to confirm
+    if suspect <= 0:
+        return False           # first sighting: hold, and wait for a second
+    return max(price / suspect, suspect / price) <= CONFIRM_TOLERANCE
+
+
 def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
     """Price every open entry in one batch and close whatever triggered."""
     rungs = open_rungs(conn)
@@ -208,6 +241,16 @@ def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
             # No price this pass. Holding is the only honest answer - a
             # missing price is not a fall.
             continue
+
+        # One tick is one reading. A move this violent waits for a second.
+        if not confirmed(rung_row["last_price"] or 0, tick.price,
+                         rung_row["suspect_price"] or 0):
+            store.update(conn, "rungs", {"suspect_price": tick.price},
+                         "id = ?", (rung_row["id"],))
+            continue
+        if rung_row["suspect_price"]:
+            store.update(conn, "rungs", {"suspect_price": 0},
+                         "id = ?", (rung_row["id"],))
 
         peak = max(rung_row["peak_price"] or 0, tick.price)
         store.update(conn, "rungs",
