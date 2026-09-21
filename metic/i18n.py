@@ -1,0 +1,668 @@
+"""The dashboard in Portuguese, without a second copy of the dashboard.
+
+We talk in Portuguese and the repository is in English. Until now that meant
+the one surface Joedson actually reads all day was the one surface written in
+the language he does not work in - and the tooltips are the worst of it, since
+they are where every measurement and every caveat lives. A tooltip nobody
+reads is a caveat nobody applies.
+
+So the English in `web.py` and `settings.py` stays the single source of truth,
+and this module translates it on the way out.
+
+Two different mechanisms, on purpose:
+
+**The settings are translated by key.** `label` and `help` arrive as structured
+data in the state payload, so they are looked up by the field's key and
+swapped. Nothing can go wrong there that a missing key does not make obvious.
+
+**The page is translated by exact substring.** The dashboard is one inline
+`<script>` with its text built into string concatenations; keying every literal
+would mean rewriting all 400 lines of it, and this page has already gone blank
+twice from a quoting mistake. Replacing exact substrings in the served HTML
+touches no syntax at all.
+
+The risk of that approach is a stale key: someone edits the English, the
+replacement silently stops matching, and the Portuguese quietly reverts. So
+`missing()` reports every key that no longer appears in the page, and a test
+fails on it. The brittleness is real; it is made loud rather than removed.
+
+Several replacements deliberately carry the surrounding JavaScript with them -
+an array of column headings is translated as an array, not as eight separate
+words - so they contain quotes on purpose. What must never change is the
+*parity* of the double quotes: a replacement may add a whole concatenated
+segment (`"..." + "..."`, two more quotes) but may never add or drop a single
+one, because then the literal it lives in ends somewhere else. Single quotes
+do move - English possessives have apostrophes that Portuguese does not need -
+and inside a double-quoted literal that is harmless.
+
+`odd_quotes()` is the cheap structural guard; `node --check` over the finished
+page in every language is the real one. Both exist because the cheap one still
+runs on a machine with no node installed, and this page has gone blank twice.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+#: What can be asked for. Anything else falls back to English, because a
+#: dashboard in a language nobody chose is worse than one in English.
+LANGUAGES = ("en", "pt")
+
+DEFAULT = "en"
+
+
+def normalise(lang: str | None) -> str:
+    lang = (lang or "").strip().lower()[:2]
+    return lang if lang in LANGUAGES else DEFAULT
+
+
+# --- the settings: label and help, by field key --------------------------
+
+FIELDS_PT: dict[str, tuple[str, str]] = {
+    "BANKROLL_SOL": (
+        "Banca",
+        "A conta inteira, em SOL. Toda aposta e medida contra ela."),
+    "STAKE_PCT": (
+        "Aposta inicial",
+        "O que a PRIMEIRA entrada de um token compromete, como fracao da "
+        "banca. 1% de 100 SOL e 1 SOL. Toda entrada seguinte aposta o que a "
+        "anterior devolveu - e ai que o juro composto acontece."),
+    "COMPOUND_BANKROLL": (
+        "Compor a banca",
+        "Dimensiona a primeira entrada de um token novo contra a banca "
+        "inicial mais tudo o que foi realizado desde entao, em vez de contra "
+        "o numero do primeiro dia para sempre. Uma escada ja compoe dentro do "
+        "proprio token; isto e a mesma ideia um nivel acima. Perdas baixam "
+        "exatamente como ganhos sobem - uma porcentagem que so cresce e uma "
+        "catraca."),
+    "STAKE_MAX_SOL": (
+        "Teto da aposta",
+        "Nenhuma entrada passa disto, por mais que a escada tenha composto. "
+        "0 = sem teto."),
+    "MAX_OPEN_TOKENS": (
+        "Maximo de tokens ao mesmo tempo",
+        "Quantas escadas podem rodar juntas. 0 = sem limite, que e o objetivo "
+        "na fase de papel: um filtro estreito produz uma amostra pequena, e "
+        "uma amostra pequena e o que este projeto ainda nao pode pagar."),
+    "MAX_DAILY_LOSS_SOL": (
+        "Limite de perda diaria",
+        "Para tudo no dia com esta perda realizada. Muitas perdas pequenas e "
+        "o modo de falha desta estrategia, e nenhum stop por operacao "
+        "consegue ver isso. 0 = sem limite."),
+    "MAX_ENTRIES_PER_TOKEN": (
+        "Maximo de entradas",
+        "Toda entrada conta, perdas inclusive. Um orcamento que as perdas "
+        "gastam. 0 = desligado."),
+    "MAX_WINS_PER_TOKEN": (
+        "Maximo de ganhos",
+        "So entradas vencedoras contam. Uma meta em vez de um orcamento - e "
+        "mantem voce no token cerca de duas vezes mais tempo com 50% de "
+        "acerto. 0 = desligado."),
+    "LADDER_FLOOR_PCT": (
+        "Piso da escada",
+        "Para uma escada que composta para baixo ate esta fracao da aposta de "
+        "abertura. Compor para baixo para sempre e como uma banca morre sem "
+        "que nenhuma operacao isolada pareca o problema. 0 = desligado."),
+    "RUG_RETURN_PCT": (
+        "Limiar de rug",
+        "Uma entrada que devolve menos que esta fracao da aposta nao perdeu - "
+        "o stop nunca executou, o que significa que o token nao pode ser "
+        "vendido. Abandona o token. Com um trailing de 5% uma perda comum "
+        "devolve ~95%, entao ha uma folga larga entre os dois. 0 = desligado."),
+    "FEE_PCT": (
+        "Taxa assumida por entrada",
+        "Gas mais slippage, cobrados de toda entrada de papel. Com alvo de 5% "
+        "isto e uma fatia grande do resultado, e um modelo que ignora taxa e "
+        "um modelo que sempre funciona."),
+    "TRAIL_PCT": (
+        "Stop movel",
+        "Uma ordem fazendo dois trabalhos: o pico comeca na entrada, entao "
+        "uma posicao que nunca sobe para em -5%, e uma que faz pico em +15% "
+        "sai em +9,25% - os 5% saem do pico, nao da entrada. Configuravel "
+        "desde o primeiro dia porque se 5% sobrevive ao ruido de memecoin e "
+        "exatamente o que a fase de papel tem que responder."),
+    "TAKE_PROFIT_PCT": (
+        "Realizar lucro",
+        "Fecha a entrada inteira no momento em que ela sobe isto. Replicada "
+        "sobre 756 caminhos gravados e a melhor entre as liquidadas, +17,15% "
+        "contra +4,51% do trailing de 5% - mas leia a versao honesta antes de "
+        "acreditar: as regras que parecem piores liquidaram muito menos "
+        "entradas, e um trailing largo so fecha os colapsos, entao a media "
+        "dele esta selecionada contra ele. O que esta regra definitivamente "
+        "faz e limitar o corredor. 49 tokens passaram de +50% depois que "
+        "nosso stop disparou, e um alvo de +20% abre mao de todos eles. "
+        "0 = desligado."),
+    "STOP_PCT": (
+        "Stop fixo",
+        "Fecha a entrada se ela cair isto abaixo do preco de ENTRADA - nao "
+        "abaixo do pico, que e o trabalho do trailing. Existe porque a "
+        "promessa do trailing nao e cumprida: um trailing de 5% entrega "
+        "-6,28% na mediana e preenche mais de 5% abaixo do proprio stop em "
+        "21% das saidas, porque o preco pula entre duas leituras. Um stop "
+        "medido a partir da entrada nao consegue derivar. 0 = desligado."),
+    "MAX_HOLD_MIN": (
+        "Stop por tempo",
+        "Fecha uma entrada depois destes minutos, seja qual for o preco. Um "
+        "day trade que virou posicao nao e mais a estrategia. 0 = desligado."),
+    "MAX_BUY_SHARE": (
+        "Fracao maxima de compras",
+        "Recusa um token onde esta fracao ou mais das operacoes recentes "
+        "foram compras. Um token que so sobe esta sendo empurrado sem lado "
+        "vendedor organico, e cada um deles que medimos devolveu o movimento "
+        "inteiro - REK manteve 2% do pico, POKEMON 15%, NVIDIA 2%. E quase de "
+        "graca: o teto custa 17 amostras de 2.560 e nao move o ganho medido "
+        "em nada, entao esta aqui pelo mecanismo e nao por um numero. 94% das "
+        "fitas unilaterais sao tokens parados que o filtro de atividade ja "
+        "recusa. 0 = desligado."),
+    "MIN_BUY_SHARE": (
+        "Fracao minima de compras",
+        "Recusa um token onde menos que esta fracao das operacoes recentes "
+        "foram compras - ninguem esta comprando, entao nao ha movimento para "
+        "operar. Medido em +2,3% de pico mediano abaixo de 0,45 contra +45% "
+        "na faixa 0,55-0,65, mas essa separacao NAO sobrevive ao filtro de "
+        "atividade, entao isto sai desligado. 0 = desligado."),
+    "MIN_LIQUIDITY_USD": (
+        "Liquidez minima",
+        "HIPOTESE, a ser substituida por dados. Abaixo de ~$4k e quase sempre "
+        "golpe; $20k e uma margem larga acima disso. Liquidez fina significa "
+        "que a saida custa mais que a vantagem - e liquidez e a unica coisa "
+        "que um day trader sente por ultimo, no momento em que o stop nao "
+        "acha ninguem do outro lado."),
+    "ABANDON_LIQUIDITY_PCT": (
+        "Abandonar abaixo de",
+        "Como fracao do piso de entrada. Deliberadamente um numero diferente: "
+        "uma linha so para os dois abandonaria e reentraria num token "
+        "oscilando na fronteira, repetidas vezes."),
+    "MAX_LIQUIDITY_USD": (
+        "Liquidez maxima",
+        "Recusa um token com MAIS liquidez que isto. A metade util da faixa e "
+        "a metade baixa, o que demorou para eu acreditar: acima de $60k um "
+        "token chegou a +50% apenas 2% das vezes. A essa altura o movimento "
+        "que valia a pena ja aconteceu e o que sobrou e um token grande e "
+        "lento. 0 = sem teto."),
+    "MIN_SWAPS_RATE": (
+        "Minimo de operacoes por minuto",
+        "Medido entre duas olhadas, do screener, e de graca - que e o ponto. "
+        "A checagem de profundidade na cadeia mede a mesma coisa com muito "
+        "mais exatidao, mas custa duas chamadas RPC por candidato e o no "
+        "publico limita. Isto afina a lista primeiro, entao a checagem cara "
+        "so roda em tokens que poderiam passar nela. 50/min e onde a medicao "
+        "vira: abaixo de 20/min o pico mediano de 30 minutos e +10%, na faixa "
+        "50-120 e +39%. 0 = desligado."),
+    "MIN_MARKET_CAP_USD": (
+        "Capitalizacao minima",
+        "HIPOTESE. Abaixo disto o livro nao absorve uma escada."),
+    "MIN_AGE_MIN": (
+        "Idade minima",
+        "HIPOTESE. Um token mais novo que isto nao tem historico de preco "
+        "para o trailing acompanhar, e seus primeiros minutos sao o jogo do "
+        "sniper, nao o de um day trader."),
+    "MAX_AGE_HOURS": (
+        "Idade maxima",
+        "0 = desligado. Aqui para quando os dados disserem que frescor "
+        "importa."),
+    "MAX_RUG_RATIO": (
+        "Rug ratio maximo",
+        "O teto do proprio rug ratio da GMGN. 0 = nao checar."),
+    "MAX_TOP10_RATE": (
+        "Concentracao maxima do top 10",
+        "0 = desligado. Nestas launchpads concentracao e a norma, entao isto "
+        "e um sinal a ponderar e nao um bloqueio automatico - por isso sai "
+        "desligado e fica registrado no lugar."),
+    "SKIP_WASH_TRADING": (
+        "Pular wash trading",
+        "A GMGN marca tokens cujo volume ela acredita ser fabricado. Esse "
+        "volume e justamente o que um day trader esta tentando operar."),
+    "DEPTH_CHECK": (
+        "Checar o quanto o token esta movimentado",
+        "Antes de entrar, le os swaps recentes do token direto da cadeia em "
+        "vez de inferir uma taxa dos totais acumulados do screener. Duas "
+        "chamadas, cerca de um segundo. Medido em 696 entradas pelo pico que "
+        "o token alcancou nos 30 minutos apos a entrada: sem filtro o pico "
+        "mediano foi +21,2%, e exigir 10 operacoes em 10 segundos deu +34,4%."),
+    "DEPTH_WINDOW_SEC": (
+        "Janela de operacoes",
+        "Quanto tempo para tras contar operacoes. Curto o bastante para "
+        "descrever o token agora e nao uma hora atras."),
+    "MIN_TRADES_IN_WINDOW": (
+        "Operacoes na janela",
+        "Quantos swaps precisam ter acontecido nessa janela. Este e o filtro "
+        "que funciona: 10 em 10 segundos quase dobrou o pico mediano. Repare "
+        "que AUMENTAR piora - 30 em 10 segundos caiu para +30,7% e so 25% "
+        "chegaram a +50%, porque seleciona tokens que ja passaram do "
+        "movimento. 0 = desligado."),
+    "MIN_MEDIAN_TRADE_USD": (
+        "Operacao tipica de pelo menos",
+        "O tamanho MEDIANO dos swaps na janela, lido do proprio saldo do "
+        "token na pool. Uma contagem sozinha nao distingue dez operacoes de "
+        "cinquenta centavos de dez operacoes de mil dolares, e nao sao o "
+        "mesmo token. Medido num real: os swaps iam de $45 a $1.102 com "
+        "operacoes de $0,58 ao lado. A mediana e usada em vez da media "
+        "porque uma baleia sozinha nao deve responder por um livro morto. "
+        "0 = desligado."),
+    "MAX_TINY_SHARE_PCT": (
+        "Maioria das operacoes abaixo de $5",
+        "Quanto da janela pode ser feito de swaps abaixo de $5 antes de a "
+        "atividade ser lida como ruido de robo e nao negociacao. Um token "
+        "pode mostrar cem operacoes em dez segundos e todas serem poeira. "
+        "0 = desligado."),
+    "MIN_AVG_TRADE_USD": (
+        "Menor media por operacao",
+        "O tamanho medio dos swaps naquela janela. A operacao mediana neste "
+        "banco e $43,84, entao isto e um piso logo acima do tipico - "
+        "combinado com a contagem deu o melhor grupo medido: pico mediano de "
+        "+42,1% e 41% chegando a +50%. DESLIGADO POR PADRAO ate a medicao de "
+        "tamanho ser confiavel - veja o teto abaixo. 0 = desligado."),
+    "MAX_AVG_TRADE_USD": (
+        "Maior media por operacao",
+        "Uma media alta significa POUCAS OPERACOES GRANDES, que e um token "
+        "sendo movido e nao negociado. Medido: acima de $100 de media o pico "
+        "mediano caiu para +11,8%, e acima de $300 nenhum token chegou a "
+        "+50%. Este teto importa mais que o piso. DESLIGADO POR PADRAO: a "
+        "medicao de tamanho ainda nao e confiavel - lida ao vivo devolveu "
+        "$0,42 e $0,00 por operacao em tokens que claramente negociam por "
+        "mais, porque uma conta de pool carrega transacoes que nao sao swaps. "
+        "A contagem de operacoes nao depende disso. 0 = desligado."),
+    "DEPTH_REQUIRED": (
+        "Recusar quando ilegivel",
+        "O que fazer quando a cadeia nao pode ser lida - nenhuma pool "
+        "encontrada, ou o no nao respondeu. Desligado significa entrar assim "
+        "mesmo pelas outras regras; ligado significa que um token que ninguem "
+        "consegue medir e um token que ninguem deveria comprar."),
+    "CONTROL_PCT": (
+        "Grupo de controle",
+        "Fracao dos tokens RECUSADOS para operar assim mesmo, de proposito, "
+        "como controle. Sem isso o piso nao pode ser julgado: nao ha operacao "
+        "nenhuma nos tokens que ele rejeitou, entao se $20k de liquidez era a "
+        "linha certa nao tem evidencia em nenhuma direcao. Estas entradas sao "
+        "marcadas, entao o estudo compara os dois grupos em vez de presumir "
+        "que o filtro ajudou. 0 = sem grupo de controle, e sem jeito de "
+        "descobrir."),
+    "WATCH_MAX": (
+        "Observar tokens recusados",
+        "Quantos tokens RECUSADOS precificar sem opera-los. Todo filtro de "
+        "entrada aqui e treinado numa amostra censurada: gravamos precos so "
+        "de tokens que compramos, entao a regiao que o piso rejeita nao tem "
+        "historico de preco e nao pode ser pontuada. Observar nao custa nada "
+        "- a Jupiter aceita 50 mints por chamada e nao se importa se temos "
+        "algum - e produz o mesmo rotulo de 30 minutos para um token recusado "
+        "e para um comprado. 0 = desligado, e o conjunto de treino continua "
+        "censurado."),
+    "WATCH_MIN": (
+        "Observar por",
+        "Por quanto tempo um token observado continua sendo precificado. 30 "
+        "minutos porque e a janela contra a qual toda medicao de entrada no "
+        "vault e pontuada; mudar isto torna dados novos incomparaveis com os "
+        "antigos. 0 = desligado."),
+    "WATCH_SEC": (
+        "Intervalo de precificacao da observacao",
+        "Com que frequencia a lista de observacao e precificada. Ela nao "
+        "precisa da cadencia que uma posicao aberta recebe: o feed avanca "
+        "mais ou menos a cada 9 segundos, entao perguntar mais rapido so "
+        "escreve linhas que a checagem de bloco descarta. Posicoes abertas "
+        "nao sao afetadas - elas sao precificadas no relogio de Execucao, "
+        "sempre, e uma observacao nunca pode atrasar uma."),
+    "CONTROL_SAFETY": (
+        "Controle ainda obedece a seguranca",
+        "Uma entrada de controle pula os pisos de *julgamento* - liquidez, "
+        "capitalizacao, idade - mas nunca os de seguranca. Comprar um "
+        "honeypot conhecido pela ciencia nao e ciencia, e doacao."),
+    "MODE": (
+        "Modo",
+        "manual = operar qualquer coisa que passe no piso. mimetic = copiar "
+        "as entradas de um day trader encontrado na cadeia, com as minhas "
+        "proprias saidas rodando por baixo."),
+    "LIVE_TRADING": (
+        "Operacao real",
+        "Desligado = papel. Toda decisao continua rodando e sendo gravada; so "
+        "o envio e pulado. Tambem precisa de METIC_ALLOW_LIVE=1."),
+    "SCREEN_SEC": (
+        "Cacar tokens a cada",
+        "Com que frequencia o bot pede a lista de tendencias a GMGN e "
+        "re-filtra. Uma chamada devolve ate 100 tokens descritos por inteiro "
+        "- liquidez, capitalizacao, idade, holders, seguranca - entao e daqui "
+        "que vem candidatos novos E onde todo token ja sendo operado tem a "
+        "liquidez rechecada. E a unica chamada GMGN no laco, por isso e a "
+        "lenta."),
+    "PRICE_SEC": (
+        "Reprecificar posicoes a cada",
+        "Com que frequencia entradas abertas sao reprecificadas, que e "
+        "exatamente o quao apertado o stop movel consegue segurar. A Jupiter "
+        "precifica 50 tokens numa chamada gratuita, entao baixar isto nao "
+        "custa nada - o limite e a velocidade real do mercado, nao a API."),
+    "TICK_KEEP_DAYS": (
+        "Guardar ticks por",
+        "Cem tokens precificados a cada poucos segundos sao milhoes de linhas "
+        "por dia. Uma semana e longo o bastante para qualquer media movel "
+        "aqui e curto o bastante para o arquivo continuar abrivel. 0 = "
+        "guardar tudo."),
+    "STALE_PRICE_SEC": (
+        "Sem negociar ha",
+        "Quanto tempo um token pode passar sem uma unica operacao antes de o "
+        "painel avisar. Isto NAO e um feed quebrado - ticks sao gravados uma "
+        "vez por bloco, entao um tick velho significa que nada aconteceu "
+        "naquele token, e o preco mostrado e o ultimo que alguem realmente "
+        "pagou. A saude do proprio feed e medida separadamente e aparece como "
+        "feed caiu quando ele e mesmo o problema."),
+    "MAX_QUIET_MIN": (
+        "Desistir apos silencio de",
+        "Fecha uma posicao cujo token nao negocia ha este tempo. Um token que "
+        "parou de negociar e uma posicao sem saida: o stop movel nao consegue "
+        "disparar porque disparar precisa de um preco novo e nenhum esta "
+        "vindo. Uma posicao ficou 2h53m num unico bloco enquanto o feed "
+        "respondia na hora toda vez. Liquida no ultimo preco que alguem "
+        "realmente pagou. 0 = segurar para sempre."),
+    "SCREEN_LIMIT": (
+        "Tokens por varredura",
+        "Quantos tokens em tendencia puxar por chamada. 100 e o maximo e "
+        "custa o mesmo que 10."),
+    "SLIPPAGE_PCT": (
+        "Slippage",
+        "Tolerancia de preco num swap, 0-100."),
+    "PRIORITY_FEE": (
+        "Taxa de prioridade",
+        "SOL extra pago por transacao para ser incluido mais cedo. Valores "
+        "tipicos sao milesimos de SOL - 0,001 ja e generoso. 0 = deixar a "
+        "GMGN decidir, que e o padrao certo ate haver um motivo medido para "
+        "nao deixar."),
+}
+
+#: The settings groups, which are headings rather than fields.
+GROUPS_PT = {
+    "Capital": "Capital",
+    "Ladder": "Escada",
+    "Exit": "Saida",
+    "Floor": "Piso",
+    "Depth": "Profundidade",
+    "Research": "Pesquisa",
+    "Execution": "Execucao",
+}
+
+
+# --- the page: exact substrings, longest first ---------------------------
+#
+# Order matters. A short phrase that is also part of a long one would replace
+# the fragment and leave the rest in English, so `PAGE_PT` is applied longest
+# first and a test checks that doing so is idempotent.
+
+PAGE_PT: dict[str, str] = {
+    # the shell
+    '<html lang="en">': '<html lang="pt">',
+    '>theme</button>': '>tema</button>',
+    '>refresh</button>': '>atualizar</button>',
+    '>português</button>': '>english</button>',
+    "<h2>Open entries</h2>": "<h2>Entradas abertas</h2>",
+    "<h2>Ladders today</h2>": "<h2>Escadas de hoje</h2>",
+    "<h2>Does the trail hold? ": "<h2>O stop movel esta segurando? ",
+    "<h2>Exit rules, replayed over the same prices ":
+        "<h2>Regras de saida, repassadas sobre os mesmos precos ",
+    "<h2>Is the floor worth anything?</h2>": "<h2>O piso vale alguma coisa?</h2>",
+    "<h2>Noise against the stop</h2>": "<h2>Ruido contra o stop</h2>",
+    "<h2>What the floor refused ": "<h2>O que o piso recusou ",
+    "<h2>Recent exits</h2>": "<h2>Saidas recentes</h2>",
+    "<h2>Settings</h2>": "<h2>Configuracoes</h2>",
+
+    # money cards
+    '"Bankroll", sol(m.bankroll, 3)': '"Banca", sol(m.bankroll, 3)',
+    '["Next new ladder"': '["Proxima escada nova"',
+    '["Deployed", sol(m.deployed, 3)': '["Alocado", sol(m.deployed, 3)',
+    '["Free", sol(m.free, 3)': '["Livre", sol(m.free, 3)',
+    '["Realised today"': '["Realizado hoje"',
+    '["Realised all"': '["Realizado total"',
+    '["Fees paid"': '["Taxas pagas"',
+    '["Closed", m.closed': '["Fechadas", m.closed',
+    '["Observations"': '["Observacoes"',
+    '["Ticks"': '["Ticks"',
+    '["Abandoned", S.counts.abandoned + " of "':
+        '["Abandonados", S.counts.abandoned + " de "',
+    '"% won</span>"': '"% ganhas</span>"',
+    '"</div>"\n          : \'<div class="k dim" style="text-transform:none">flat</div>\'':
+        '"</div>"\n          : \'<div class="k dim" style="text-transform:none">plana</div>\'',
+    '" total"': '" no total"',
+    '"cycle " + ago(b.last_cycle) + " ago · "':
+        '"ciclo ha " + ago(b.last_cycle) + " · "',
+    "the runner has not completed a cycle yet":
+        "o runner ainda nao completou um ciclo",
+
+    # the trail study note
+    '"The trail is not holding" : "The trail is holding"':
+        '"O stop movel nao esta segurando" : "O stop movel esta segurando"',
+    '"over " + t.samples + " stopped entries on a " + t.trail_pct + "% trail, the average "\n    + "loss came out at <b>"':
+        '"em " + t.samples + " entradas paradas num trailing de " + t.trail_pct + "%, a perda "\n    + "media ficou em <b>"',
+    '"</b> and the worst at <b>"': '"</b> e a pior em <b>"',
+    '" away from where its own stop sat"': '" de onde o proprio stop estava"',
+    '". A trail bounds a loss only as tightly as the feed refreshes — "\n           + "either price more often, or widen the trail so the gap is a smaller "\n           + "share of it."':
+        '". Um trailing limita uma perda so tao apertado quanto o feed atualiza — "\n           + "ou precifique mais vezes, ou alargue o trailing para que o salto seja "\n           + "uma fracao menor dele."',
+
+    # path badge
+    " blocks, largest single move ": " blocos, maior movimento isolado ",
+    "Every move was confirmed by the next block. ":
+        "Todo movimento foi confirmado pelo bloco seguinte. ",
+    '">gradual</span>': '">gradual</span>',
+    "One reading carries much of this result and nothing ":
+        "Uma unica leitura carrega boa parte deste resultado e nada ",
+    "has contradicted it yet. ": "a contradisse ainda. ",
+    '">jumped ': '">saltou ',
+    "An excursion in this path fully retraced within ":
+        "Uma excursao neste caminho voltou por inteiro em ",
+    "seconds - a quote nobody could have traded at. ":
+        "segundos - uma cotacao na qual ninguem poderia ter negociado. ",
+    '">spiked</span>': '">pico falso</span>',
+    "Too few blocks recorded yet to say anything.":
+        "Blocos de menos gravados ainda para dizer qualquer coisa.",
+
+    # health badge
+    "The price feed has not answered for this ":
+        "O feed de precos nao responde por este ",
+    "token in ": "token ha ",
+    ". This one is ours, not the token.": ". Esta e nossa, nao do token.",
+    '">feed down</span>': '">feed caiu</span>',
+    "Nobody has traded this token for ": "Ninguem negocia este token ha ",
+    ". The feed is answering instantly - there is simply nothing ":
+        ". O feed responde na hora - simplesmente nao ha nada ",
+    "new to report. The price shown is the last one anyone really paid, and a ":
+        "novo a relatar. O preco mostrado e o ultimo que alguem realmente pagou, e um ",
+    "trailing stop cannot fire without a new one.":
+        "stop movel nao dispara sem um novo.",
+    '">not traded ': '">sem negociar ha ',
+    'if (sec < 0) return "ever";': 'if (sec < 0) return "sempre";',
+
+    # entries table
+    "Nothing open. The runner enters when a token clears the floor.":
+        "Nada aberto. O runner entra quando um token passa no piso.",
+    '["Token", "Entry", "Now", "Peak", "Stop sits at", "From peak", "P&L", "Path", "Staked", "Age", ""]':
+        '["Token", "Entrada", "Agora", "Pico", "Stop esta em", "Do pico", "Resultado", "Caminho", "Apostado", "Idade", ""]',
+    'h === "Stop sits at"': 'h === "Stop esta em"',
+    'h === "Path"': 'h === "Caminho"',
+    '"Where the trailing stop currently sits, and what "\n              + "the position would return if it filled exactly there. The peak starts at "\n              + "entry, so this is the stop-loss too."':
+        '"Onde o stop movel esta agora, e quanto a posicao "\n              + "devolveria se executasse exatamente ali. O pico comeca na entrada, "\n              + "entao isto e o stop-loss tambem."',
+    '"How this position\'s number was built, so you never have "\n              + "to take a big percentage on faith. GRADUAL: every move was small enough "\n              + "that the next block agreed - BMW climbed 2.4x across 541 blocks with a "\n              + "largest single move of 1.02x. JUMPED: one reading carries much of the "\n              + "result and nothing has contradicted it yet. SPIKED: the path contains an "\n              + "excursion that fully retraced within seconds, which is what a quote nobody "\n              + "could trade at looks like - SCAM printed 15.8x for nine seconds."':
+        '"Como o numero desta posicao foi construido, para voce nunca "\n              + "ter que aceitar uma porcentagem grande na fe. GRADUAL: todo movimento foi "\n              + "pequeno o bastante para o bloco seguinte concordar - a BMW subiu 2,4x ao "\n              + "longo de 541 blocos com movimento isolado maximo de 1,02x. SALTOU: uma "\n              + "leitura carrega boa parte do resultado e nada a contradisse ainda. PICO "\n              + "FALSO: o caminho tem uma excursao que voltou por inteiro em segundos, que "\n              + "e a cara de uma cotacao na qual ninguem poderia negociar - a SCAM imprimiu "\n              + "15,8x por nove segundos."',
+    'title="Open this token\\\'s chart on GMGN">chart':
+        'title="Abrir o grafico deste token na GMGN">grafico',
+    '(S.money.live ? "sell" : "close")': '(S.money.live ? "vender" : "fechar")',
+
+    # ladders table
+    "No ladders today.": "Nenhuma escada hoje.",
+    '[["Token", ""], ["Opening", "What this token\'s FIRST entry staked - a "\n        + "percentage of the bankroll at the time it opened."],':
+        '[["Token", ""], ["Abertura", "O que a PRIMEIRA entrada deste token apostou - uma "\n        + "fracao da banca no momento em que abriu."],',
+    '["Next stake", "What the NEXT entry in this token will stake: whatever the "\n        + "last one returned. This is the compounding, and it is per token."],':
+        '["Proxima aposta", "O que a PROXIMA entrada neste token vai apostar: o que a "\n        + "ultima devolveu. Isto e o juro composto, e e por token."],',
+    '["Entries", "How many entries this ladder has taken today, and how many are "\n        + "still in the market."],':
+        '["Entradas", "Quantas entradas esta escada fez hoje, e quantas ainda "\n        + "estao no mercado."],',
+    '["W / L", "Wins and losses among the entries that have closed."],':
+        '["G / P", "Ganhos e perdas entre as entradas que fecharam."],',
+    '["Realised", "Profit taken in this token today, after fees."],':
+        '["Realizado", "Lucro tirado neste token hoje, depois das taxas."],',
+    '["Fees", ""],': '["Taxas", ""],',
+    '["State", "holding = an entry is open in the market. waiting = the ladder is "\n        + "free and will take its next entry the moment this token clears the floor "\n        + "again, which is checked once every screen interval. stopped or abandoned "\n        + "= it is finished, for the reason shown."]]':
+        '["Estado", "segurando = uma entrada esta aberta no mercado. esperando = a escada "\n        + "esta livre e fara a proxima entrada assim que este token passar no piso "\n        + "de novo, o que e checado uma vez por intervalo de varredura. parada ou "\n        + "abandonada = terminou, pelo motivo mostrado."]]',
+    '">holding</span>': '">segurando</span>',
+    '">waiting for the next entry</span>': '">esperando a proxima entrada</span>',
+    '" (" + l.open_entries + " open)"': '" (" + l.open_entries + " abertas)"',
+
+    # trail table
+    '"· " + t.samples + " stopped entries"': '"· " + t.samples + " entradas paradas"',
+    "No entry has stopped out yet. This is the first question the ":
+        "Nenhuma entrada foi parada ainda. Esta e a primeira pergunta que a ",
+    "'paper phase has to answer: does a ' + t.trail_pct + '% trail actually bound the loss?</div>'":
+        "'fase de papel tem que responder: um trailing de ' + t.trail_pct + '% realmente limita a perda?</div>'",
+    '["Measure", "Value", "What it means"]': '["Medida", "Valor", "O que significa"]',
+    '[["Trail setting", pct(-t.trail_pct), "what the stop promises"],':
+        '[["Trailing configurado", pct(-t.trail_pct), "o que o stop promete"],',
+    '["Average loss", pct(t.avg_loss_pct), "what a stopped entry actually returned"],':
+        '["Perda media", pct(t.avg_loss_pct), "o que uma entrada parada realmente devolveu"],',
+    '["Worst loss", pct(t.worst_loss_pct), "the tail, which is what compounds against you"],':
+        '["Pior perda", pct(t.worst_loss_pct), "a cauda, que e o que composta contra voce"],',
+    '["Average fill gap", pct(t.avg_gap_pct), "how far past its own stop each exit filled"],':
+        '["Salto medio na execucao", pct(t.avg_gap_pct), "o quanto cada saida executou alem do proprio stop"],',
+    '["Worst fill gap", pct(t.worst_gap_pct), "the price gapping between two polls"]]':
+        '["Pior salto na execucao", pct(t.worst_gap_pct), "o preco pulando entre duas leituras"]]',
+
+    # rules table
+    '"· " + rows[0].entries + " entries"': '"· " + rows[0].entries + " entradas"',
+    "Not enough recorded price history yet. Every tick is kept, so ":
+        "Historico de precos gravado ainda insuficiente. Todo tick e guardado, entao ",
+    "'each exit rule can be scored against the same real paths without trading anything.</div>'":
+        "'cada regra de saida pode ser pontuada sobre os mesmos caminhos reais sem operar nada.</div>'",
+    '[["Rule", ""], ["Per entry", "Stake the same amount on every entry and "':
+        '[["Regra", ""], ["Por entrada", "Apostar o mesmo em toda entrada e "',
+    '"average the results - which is what the bot does: about a SOL per "\n        + "entry, twenty live at once. This column used to multiply all the "\n        + "entries together, as if the whole bankroll went into one trade and "\n        + "then into the next. That is what printed 2,637x beside a +0.68% "\n        + "median."],':
+        '"tirar a media - que e o que o bot faz: cerca de um SOL por "\n        + "entrada, vinte vivas ao mesmo tempo. Esta coluna ja multiplicou todas "\n        + "as entradas, como se a banca inteira entrasse numa operacao e depois "\n        + "na seguinte. Foi isso que imprimiu 2.637x ao lado de uma mediana de "\n        + "+0,68%."],',
+    '["Without its best", "The same figure with the single entry that "\n        + "contributed most removed. If the two columns are far apart, the rule "\n        + "was not measured on hundreds of entries - it was measured on one."],':
+        '["Sem a melhor", "O mesmo numero com a unica entrada que mais "\n        + "contribuiu removida. Se as duas colunas estao distantes, a regra nao "\n        + "foi medida em centenas de entradas - foi medida em uma."],',
+    '["Settled", "The average over the entries this rule actually CLOSED, "\n        + "and the count it closed them from. Read it with care in both "\n        + "directions: a rule that has closed almost nothing is not being "\n        + "compared at all, and a wide trail only closes the collapses - its "\n        + "winners are still open, so its settled average is selected against "\n        + "it. Neither column is the answer on its own."],':
+        '["Liquidado", "A media sobre as entradas que esta regra realmente FECHOU, "\n        + "e de quantas fechou. Leia com cuidado nas duas direcoes: uma regra que "\n        + "fechou quase nada nao esta sendo comparada, e um trailing largo so "\n        + "fecha os colapsos - as vencedoras dele continuam abertas, entao a media "\n        + "liquidada esta selecionada contra ele. Nenhuma coluna responde sozinha."],',
+    '["Median", ""], ["Best", ""], ["Worst", ""],':
+        '["Mediana", ""], ["Melhor", ""], ["Pior", ""],',
+    '["Win rate", "Counted over every entry, marking the unresolved ones to "\n        + "the last price seen."],':
+        '["Taxa de acerto", "Contada sobre toda entrada, marcando as nao resolvidas "\n        + "no ultimo preco visto."],',
+    '["Fired", "How many entries this rule actually closed. The rest are "\n        + "still open and scored where they stand, so a rule that rarely fires "\n        + "is largely reporting unrealised paper."]]':
+        '["Disparou", "Quantas entradas esta regra realmente fechou. O resto segue "\n        + "aberto e pontuado onde esta, entao uma regra que dispara pouco esta em "\n        + "boa parte relatando papel nao realizado."]]',
+    '" too few"': '" poucas"',
+    "Entry by entry, where a total hides the story":
+        "Entrada por entrada, onde um total esconde a historia",
+    '"One entry can decide the whole comparison. Read this before believing "\n                + "the totals above - a single rug or a single runner moves an "\n                + "average further than every other row put together."':
+        '"Uma entrada pode decidir a comparacao inteira. Leia isto antes de acreditar "\n                + "nos totais acima - um unico rug ou um unico corredor move uma "\n                + "media mais que todas as outras linhas juntas."',
+
+    # floor study
+    '"A filter cannot be judged from the trades it allowed. So a share "\n    + "of the tokens the floor REFUSES gets traded anyway, tagged as a control - "\n    + "safety refusals excluded, since buying a known honeypot for science is "\n    + "not science. If the control group does as well as the floor group, the "\n    + "floor is costing opportunities and buying nothing."':
+        '"Um filtro nao pode ser julgado pelas operacoes que ele permitiu. Entao uma "\n    + "fracao dos tokens que o piso RECUSA e operada assim mesmo, marcada como "\n    + "controle - recusas de seguranca de fora, porque comprar um honeypot "\n    + "conhecido pela ciencia nao e ciencia. Se o grupo de controle vai tao bem "\n    + "quanto o grupo do piso, o piso esta custando oportunidades e comprando nada."',
+    "Waiting for control entries": "Esperando entradas de controle",
+    "'. Set <b>Control group</b> above 0 in the Floor settings and '\n      + 'the comparison fills in as they close.</div>'":
+        "'. Ponha <b>Grupo de controle</b> acima de 0 nas configuracoes de Piso e '\n      + 'a comparacao se preenche conforme elas fecham.</div>'",
+    '["Group", "Entries", "Average", "Win rate", "Worst", "Total"]':
+        '["Grupo", "Entradas", "Media", "Taxa de acerto", "Pior", "Total"]',
+    "Control entries by the reason ": "Entradas de controle pelo motivo ",
+    "'they were refused'": "'da recusa'",
+    '"Which specific floor was wrong. A refusal "\n             + "reason whose control trades do well is a floor set too tight."':
+        '"Qual piso especifico estava errado. Um motivo de recusa "\n             + "cujas operacoes de controle vao bem e um piso apertado demais."',
+    '["Refused for", "Entries", "Average", "Wins"]':
+        '["Recusado por", "Entradas", "Media", "Ganhos"]',
+
+    # noise
+    "Not enough ticks yet. A token needs a few minutes of price history ":
+        "Ticks insuficientes ainda. Um token precisa de alguns minutos de historico ",
+    "'before its noise can be measured against the stop.</div>'":
+        "'antes que o ruido dele possa ser medido contra o stop.</div>'",
+    '["Token", "1m range" , "5m move", "Trend", "Ticks", "Verdict"]':
+        '["Token", "Faixa 1m" , "Movimento 5m", "Tendencia", "Ticks", "Veredito"]',
+    '">unknown</span>': '">desconhecido</span>',
+    '">noise wider than the stop</span>': '">ruido maior que o stop</span>',
+    '">stop is outside the noise</span>': '">stop esta fora do ruido</span>',
+
+    # refusals + exits
+    "Nothing refused yet.": "Nada recusado ainda.",
+    '["Reason", "Count", "Avg liquidity", "Avg market cap", "Example"]':
+        '["Motivo", "Contagem", "Liquidez media", "Capitalizacao media", "Exemplo"]',
+    "Nothing closed yet.": "Nada fechado ainda.",
+    '["Token", "Staked", "Returned", "Result", "Gap from stop", "Why", "When"]':
+        '["Token", "Apostado", "Devolvido", "Resultado", "Salto do stop", "Motivo", "Quando"]',
+
+    # settings + toasts
+    ">save settings</button>": ">salvar configuracoes</button>",
+    "takes effect on the next cycle — no restart":
+        "vale a partir do proximo ciclo — sem reiniciar",
+    '"Saved: "': '"Salvo: "',
+    '"Nothing changed"': '"Nada mudou"',
+    '"Submit a market sell for this entry now?\\n\\nThis spends real money and "\n      + "cannot be undone."':
+        '"Enviar uma venda a mercado para esta entrada agora?\\n\\nIsto gasta dinheiro "\n      + "de verdade e nao pode ser desfeito."',
+    '"Close this paper entry at the current price?\\n\\nNothing is sent to any "\n      + "exchange - it settles the entry in the ladder at the last price seen."':
+        '"Fechar esta entrada de papel no preco atual?\\n\\nNada e enviado a nenhuma "\n      + "corretora - liquida a entrada na escada pelo ultimo preco visto."',
+    'toast("Closed")': 'toast("Fechada")',
+    '"Could not reach the dashboard: "': '"Nao consegui falar com o painel: "',
+}
+
+
+def odd_quotes(key: str, value: str) -> bool:
+    """Does this translation change the number of double quotes by an odd
+    amount?
+
+    Several of these replace whole fragments of JavaScript - an array of
+    column headings is translated as an array - so quotes inside them are
+    deliberate, and a translation may legitimately add a concatenated segment
+    and with it two more quotes. What is never legitimate is an odd change:
+    one quote added or dropped ends the string literal somewhere else, which
+    is precisely how this page went blank the first time.
+
+    Single quotes are not counted. English possessives carry apostrophes that
+    Portuguese does not need, and inside a double-quoted literal an apostrophe
+    is just a character.
+    """
+    return (value.count('"') - key.count('"')) % 2 != 0
+
+
+def missing(page: str) -> list[str]:
+    """Keys that no longer appear in the page.
+
+    The cost of translating by substring: edit the English and the Portuguese
+    silently reverts. This makes that loud. A test fails on a non-empty list,
+    naming the phrase whose translation has gone stale.
+    """
+    return [key for key in PAGE_PT if key not in page]
+
+
+def translate_page(page: str, lang: str) -> str:
+    """Apply the page translations, longest key first.
+
+    Longest first because a short phrase can be a fragment of a long one, and
+    replacing the fragment would leave the rest of the sentence in English -
+    the sort of half-translated string that looks like a typo rather than a
+    bug.
+    """
+    if normalise(lang) == DEFAULT:
+        return page
+    for key in sorted(PAGE_PT, key=len, reverse=True):
+        page = page.replace(key, PAGE_PT[key])
+    return page
+
+
+def translate_fields(fields: Iterable[dict], lang: str) -> list[dict]:
+    """Swap `label` and `help` on the settings payload, by field key.
+
+    A key with no translation keeps its English, which is the right failure:
+    a new setting appears in English until somebody translates it, rather than
+    appearing blank or not appearing at all.
+    """
+    fields = [dict(f) for f in fields]
+    if normalise(lang) == DEFAULT:
+        return fields
+    for field in fields:
+        found = FIELDS_PT.get(field.get("key", ""))
+        if found:
+            field["label"], field["help"] = found
+    return fields
+
+
+def translate_groups(groups: Iterable[str], lang: str) -> list[str]:
+    if normalise(lang) == DEFAULT:
+        return list(groups)
+    return [GROUPS_PT.get(g, g) for g in groups]
+
+
+def untranslated_fields(keys: Iterable[str]) -> list[str]:
+    """Settings that have no Portuguese yet. A test reports rather than fails
+    on these, because a new setting should not block a commit - but a silent
+    English tooltip in a Portuguese dashboard should not be invisible either.
+    """
+    return [key for key in keys if key not in FIELDS_PT]
