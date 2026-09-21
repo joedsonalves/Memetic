@@ -186,6 +186,28 @@ FIELDS: tuple[Field, ...] = (
           "evidence either way. These entries are tagged, so the study can "
           "compare the two groups instead of assuming the filter helped. "
           "0 = no control group, and no way to find out.", "%", step=5),
+    Field("WATCH_MAX", "Research", "int", 60, "Watch refused tokens",
+          "How many REFUSED tokens to price without trading them. Every entry "
+          "filter here is trained on a censored sample: we record prices only "
+          "for tokens we bought, so the region the floor rejects has no price "
+          "history and cannot be scored. Watching costs nothing - Jupiter "
+          "takes 50 mints a call and does not care whether we own any - and it "
+          "produces the same 30-minute label for a refused token as for a "
+          "bought one. 0 = off, and the training set stays censored.",
+          "tokens", step=10),
+    Field("WATCH_MIN", "Research", "float", 30.0, "Watch for",
+          "How long a watched token keeps being priced. 30 minutes because "
+          "that is the window every entry measurement in the vault scores "
+          "against; changing it makes new data incomparable with old. "
+          "0 = off.", "min", step=5),
+    Field("WATCH_SEC", "Research", "float", 10.0, "Watch pricing interval",
+          "How often the watchlist is priced. It does not need the cadence a "
+          "held position gets: the feed advances about every 9 seconds, so "
+          "asking faster than that only writes rows that get dropped by the "
+          "block-id check. Held positions are unaffected - they are priced on "
+          "the Execution clock, always, and a watch is never allowed to delay "
+          "one.", "s", step=1),
+
     Field("CONTROL_SAFETY", "Floor", "bool", True, "Control still obeys safety",
           "A control entry skips the *judgement* floors - liquidity, market "
           "cap, age - but never the safety ones. Buying a known honeypot for "

@@ -23,7 +23,7 @@ import sys
 import time
 from typing import Any
 
-from . import config, gmgn, paper, prices, screen, settings, store
+from . import config, gmgn, paper, prices, screen, settings, store, watch
 from .errors import MeticError, RateLimited
 
 #: In-process scheduling, not history - the database has no business knowing
@@ -109,7 +109,25 @@ def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
             if control:
                 log(f"  control {len(control)} refused token(s) traded as a control")
 
-        # 3. Housekeeping, rarely. The tick table grows by millions a day.
+            # Everything else the floor refused is watched rather than bought:
+            # the price is recorded for half an hour so the refusal can be
+            # scored later. This is the only way the training set stops being
+            # censored to the region we already agreed to trade.
+            enrolled = watch.enrol(conn, sweep.get("refused_tokens", []), s)
+            if enrolled:
+                log(f"  watch  {len(enrolled)} refused token(s) enrolled")
+
+        # 3. The watchlist, on its own slow clock. Wrapped, because a research
+        #    feature must never be the reason an exit is late.
+        if due("watch", float(s.watch_sec or 10), now, force):
+            try:
+                written = watch.run(conn, s)
+                if written:
+                    log(f"  watch  {written} tick(s) on refused tokens")
+            except MeticError as exc:
+                log(f"  watch  skipped: {exc}")
+
+        # 4. Housekeeping, rarely. The tick table grows by millions a day.
         if due("prune", 3600, now, force) and s.tick_keep_days:
             dropped = prices.prune(conn, int(s.tick_keep_days))
             if dropped:
