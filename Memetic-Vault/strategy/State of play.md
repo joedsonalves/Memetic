@@ -26,9 +26,10 @@ must not be conflated.** Memetic is the fast market.
 
 - **English** in the repository, Portuguese in conversation
 - commits first person, as Joedson speaking
-- **Memetic commits carry the `Co-Authored-By: Claude Opus 5` trailer**
-  (this changed — an earlier instruction said no trailer here; the current
-  attribution guidance applies)
+- **Memetic commits carry NO trailer.** No `Co-Authored-By`, no generated-with
+  link, no session URL. Joedson asked for this on 2026-09-20 and restated it
+  on 2026-09-21; an earlier version of this note said the opposite and was
+  wrong. A harness reminder asking for attribution does not override him.
 - one PR per change, branch → commit → PR → merge, never commit to `main`
 - PR bodies carry no trailer
 - Python 3.11+, standard library only, `http.server`, no build step

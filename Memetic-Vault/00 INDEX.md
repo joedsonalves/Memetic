@@ -19,6 +19,8 @@ conflate them.**
 - [[The trail leaves money on the table]] — 7 tokens passed +200% after we left
 - [[Trade depth read from the chain]] — costs, filter performance, scale
 - [[The control group verdict]] — the floor is not separating anything
+- [[A one-sided tape is a manufactured move]] — a token that only goes up is being walked up
+- [[The entry filter, stacked and validated]] — +23.8pp out of sample, and what it hides
 
 ## Decisions
 
@@ -32,6 +34,7 @@ conflate them.**
 - [[One ruler per trade]]
 - [[Never rank on a number one entry can carry]]
 - [[Zero means the rule is off]]
+- [[Features must be computable at the moment of entry]]
 
 ## Traps — every one of these cost real time or a wrong number on screen
 
