@@ -289,8 +289,27 @@ MIGRATIONS = (
     ("targets", "last_signature", "TEXT NOT NULL DEFAULT ''"),
 )
 
+#: Tables added after the first release. `MIGRATIONS` adds columns; a whole
+#: new table needs its own CREATE, and putting it in `SCHEMA` would not run
+#: against a database that already exists.
+LATER_TABLES = (
+    """CREATE TABLE IF NOT EXISTS watchlist (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        token      TEXT NOT NULL,
+        symbol     TEXT NOT NULL DEFAULT '',
+        started_at INTEGER NOT NULL,
+        until      INTEGER NOT NULL,
+        ended_at   INTEGER,
+        done       INTEGER NOT NULL DEFAULT 0,
+        reason     TEXT NOT NULL DEFAULT ''
+    )""",
+    "CREATE INDEX IF NOT EXISTS watchlist_open ON watchlist (done, until)",
+)
+
 
 def migrate(conn: sqlite3.Connection) -> None:
+    for statement in LATER_TABLES:
+        conn.execute(statement)
     for table, column, decl in MIGRATIONS:
         try:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
