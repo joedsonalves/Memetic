@@ -562,3 +562,88 @@ def test_a_violent_tick_still_waits_for_a_second_one(conn, monkeypatch):
     feed(monkeypatch, 0.05)         # a 95% fall in one reading
     paper.run_exits(conn, s)
     assert store.row(conn, "SELECT * FROM rungs")["result"] is None
+
+
+# --- a token that stopped trading is not a position ----------------------
+#
+# The trailing stop cannot fire without a new price, and no new price is
+# coming. Closing the entry is half the answer: the ladder re-enters the
+# moment the token clears the floor, and it does clear it, because the floor
+# reads the screener's daily totals and a daily total does not go quiet.
+
+def quiet_for(monkeypatch, seconds):
+    monkeypatch.setattr(prices, "quiet_for", lambda conn, token: seconds)
+
+
+def test_a_quiet_token_closes_and_is_abandoned(conn, monkeypatch):
+    s = open_one(conn, monkeypatch, max_quiet_min=1, abandon_when_quiet=True,
+                 trail_pct=0, take_profit_pct=0, stop_pct=0)
+    quiet_for(monkeypatch, 75)
+    lines = paper.run_exits(conn, s)
+
+    rung = store.row(conn, "SELECT * FROM rungs")
+    assert rung["result"] is not None
+    assert "stopped trading for 75s" in rung["reason"]
+    assert store.is_abandoned(conn, TOKEN)
+    assert store.row(conn, "SELECT abandoned FROM ladders")["abandoned"]
+    assert lines and "abandoned" in lines[0]
+
+
+def test_an_abandoned_token_is_never_entered_again(conn, monkeypatch):
+    """The whole point of abandoning rather than closing."""
+    s = open_one(conn, monkeypatch, max_quiet_min=1, abandon_when_quiet=True,
+                 trail_pct=0, take_profit_pct=0, stop_pct=0)
+    quiet_for(monkeypatch, 75)
+    paper.run_exits(conn, s)
+
+    monkeypatch.setattr(prices, "quiet_for", lambda conn, token: 0)
+    paper.run_entries(conn, s, [observation()])
+    assert store.row(conn, "SELECT COUNT(*) n FROM rungs")["n"] == 1
+
+
+def test_it_can_close_without_abandoning(conn, monkeypatch):
+    s = open_one(conn, monkeypatch, max_quiet_min=1, abandon_when_quiet=False,
+                 trail_pct=0, take_profit_pct=0, stop_pct=0)
+    quiet_for(monkeypatch, 75)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is not None
+    assert not store.is_abandoned(conn, TOKEN)
+
+
+def test_under_the_threshold_nothing_happens(conn, monkeypatch):
+    s = open_one(conn, monkeypatch, max_quiet_min=1, abandon_when_quiet=True,
+                 trail_pct=0, take_profit_pct=0, stop_pct=0)
+    quiet_for(monkeypatch, 59)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is None
+    assert not store.is_abandoned(conn, TOKEN)
+
+
+def test_zero_holds_forever(conn, monkeypatch):
+    """`0` means off. It must never read as 'give up immediately'."""
+    s = open_one(conn, monkeypatch, max_quiet_min=0, abandon_when_quiet=True,
+                 trail_pct=0, take_profit_pct=0, stop_pct=0)
+    quiet_for(monkeypatch, 86_400)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is None
+    assert not store.is_abandoned(conn, TOKEN)
+
+
+def test_a_token_never_priced_is_not_abandoned(conn, monkeypatch):
+    """`quiet_for` returns -1 for a token it has never seen. That is 'no
+    evidence', not 'silent forever' - and treating it as silence would
+    abandon every token on the cycle it first opens."""
+    s = open_one(conn, monkeypatch, max_quiet_min=1, abandon_when_quiet=True,
+                 trail_pct=0, take_profit_pct=0, stop_pct=0)
+    quiet_for(monkeypatch, -1)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is None
+    assert not store.is_abandoned(conn, TOKEN)
+
+
+def test_minutes_are_used_once_it_is_long(conn, monkeypatch):
+    s = open_one(conn, monkeypatch, max_quiet_min=1, abandon_when_quiet=True,
+                 trail_pct=0, take_profit_pct=0, stop_pct=0)
+    quiet_for(monkeypatch, 480)
+    paper.run_exits(conn, s)
+    assert "8min" in store.row(conn, "SELECT reason FROM rungs")["reason"]

@@ -290,13 +290,23 @@ FIELDS: tuple[Field, ...] = (
           "token, and the price shown is the last one anyone really paid. "
           "The feed's own health is measured separately and shown as 'feed "
           "down' when it is actually the problem.", "s", step=5),
-    Field("MAX_QUIET_MIN", "Execution", "float", 30.0, "Give up after silence of",
+    Field("MAX_QUIET_MIN", "Execution", "float", 1.0, "Give up after silence of",
           "Close a position whose token has not traded for this long. A token "
           "that stopped trading is a position with no exit: the trailing stop "
           "cannot fire because firing needs a new price and none is coming. "
           "One position sat 2h53m on a single block while the feed answered "
           "instantly every time. It settles at the last price anyone actually "
           "paid. 0 = hold forever.", "min", step=5),
+    Field("ABANDON_WHEN_QUIET", "Execution", "bool", True, "Never re-enter a token that went quiet",
+          "When a position is closed for silence, blacklist the token for the "
+          "rest of the run rather than just closing the entry. A token that "
+          "stopped trading once is a token whose exit was not available, and "
+          "the ladder would otherwise re-enter it the moment it clears the "
+          "floor again - which it does, because the floor reads the "
+          "screener's daily totals and those do not go quiet. Be aware of "
+          "what it costs: this is permanent for the run, and a token that "
+          "went quiet for a minute and came back is never traded again. Off "
+          "closes the entry and leaves the token eligible."),
     Field("SCREEN_LIMIT", "Execution", "int", 100, "Tokens per screen",
           "How many trending tokens to pull per call. 100 is the maximum and "
           "costs the same as 10.", step=1),
