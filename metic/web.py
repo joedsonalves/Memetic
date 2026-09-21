@@ -595,6 +595,12 @@ function renderRules() {
        ["Without its best", "The same figure with the single entry that "
         + "contributed most removed. If the two columns are far apart, the rule "
         + "was not measured on hundreds of entries - it was measured on one."],
+       ["Settled", "The average over the entries this rule actually CLOSED, "
+        + "and the count it closed them from. Read it with care in both "
+        + "directions: a rule that has closed almost nothing is not being "
+        + "compared at all, and a wide trail only closes the collapses - its "
+        + "winners are still open, so its settled average is selected against "
+        + "it. Neither column is the answer on its own."],
        ["Median", ""], ["Best", ""], ["Worst", ""],
        ["Win rate", "Counted over every entry, marking the unresolved ones to "
         + "the last price seen."],
@@ -608,6 +614,9 @@ function renderRules() {
         + pct(r.per_entry_pct) + "</b></td>"
       + '<td class="' + sign(r.without_top) + '">' + pct(r.without_top)
         + ' <span class="dim">' + esc(r.top_symbol) + "</span></td>"
+      + '<td class="' + (r.settled < 20 ? "dim" : sign(r.settled_pct)) + '">'
+        + pct(r.settled_pct) + ' <span class="dim">' + r.settled + "/" + r.entries
+        + (r.settled < 20 ? " too few" : "") + "</span></td>"
       + '<td class="' + sign(r.median_pct) + '">' + pct(r.median_pct) + "</td>"
       + '<td class="up">' + pct(r.best_pct) + "</td>"
       + '<td class="down">' + pct(r.worst_pct) + "</td>"

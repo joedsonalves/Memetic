@@ -235,3 +235,28 @@ def test_the_score_reports_an_equal_stake_average():
         assert replay.score(conn) == []
     finally:
         conn.close()
+
+
+def test_a_rule_that_has_not_fired_is_not_being_compared():
+    # trail 25% and trail 5% printed an identical figure while one had closed
+    # 229 entries and the other 6: 96% of the second number was the same open
+    # book, marked to market. The settled average is kept apart for that.
+    from metic import store
+    conn = store.connect(":memory:")
+    try:
+        ladder = store.insert(conn, "ladders", {
+            "token": "AAAA", "symbol": "AAAA", "day": "2026-09-21",
+            "opening_stake": 1.0, "next_stake": 1.0, "opened_at": 0})
+        store.insert(conn, "rungs", {"ladder_id": ladder, "idx": 1, "stake": 1.0,
+                                     "entry_price": 100, "opened_at": 0})
+        for i, price in enumerate([100, 104, 108, 112, 116, 120, 113]):
+            store.insert(conn, "ticks", {"token": "AAAA", "at": i * 60,
+                                         "price": price, "block_id": i,
+                                         "source": "test"})
+        rows = {r["rule"]: r for r in replay.score(conn, min_ticks=5)}
+        tight, wide = rows["trail 5% (live)"], rows["trail 40%"]
+        assert tight["settled"] == 1        # -5.8% from the peak breaches 5%...
+        assert wide["settled"] == 0         # ...and is nowhere near 40%
+        assert wide["settled_pct"] == 0.0   # nothing closed, nothing claimed
+    finally:
+        conn.close()

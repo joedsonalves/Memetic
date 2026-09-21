@@ -149,6 +149,42 @@ def armed_trail(arm_pct: float, trail_pct: float,
     return rule
 
 
+def patient(hold_sec: float, trail_pct: float,
+             hard_stop_pct: float = 0.0) -> Callable[[float, Path], Outcome]:
+    """No trailing stop at all for the first `hold_sec`, then trail.
+
+    The rule this database asked for. Of 290 closed entries whose path after
+    the exit was clean, **49 saw the token pass +50% after we were stopped
+    out, 15 passed +100%, and 7 passed +200%** - which is the whole reason the
+    closed book tops out at +113% while two open positions sit above +200%.
+    A 5% trail cannot survive an ordinary pullback inside a move that big.
+
+    So the trail is switched off while the position is young and a plain stop
+    holds the downside, which is the opposite trade-off from `armed_trail`:
+    that one waits for proof before protecting, this one waits for time before
+    interfering. Both are guesses until this scores them.
+    """
+    def rule(entry: float, path: Path) -> Outcome:
+        start = path[0]["at"] if path else 0
+        peak = entry
+        floor = entry * (1 - hard_stop_pct / 100) if hard_stop_pct else 0.0
+        for i, tick in enumerate(path):
+            price = tick["price"]
+            if price > peak:
+                peak = price
+            if tick["at"] - start < hold_sec:
+                if floor and _at_most(price, floor):
+                    return Outcome(price / entry, price, i + 1,
+                                   f"stop -{hard_stop_pct:g}% while young")
+                continue
+            if _at_most(price, peak * (1 - trail_pct / 100)):
+                return Outcome(price / entry, price, i + 1,
+                               f"trail {trail_pct:g}% after {hold_sec / 60:g}min")
+        last = path[-1]["price"] if path else entry
+        return Outcome(last / entry, last, len(path), "still open")
+    return rule
+
+
 #: The set compared by default. Deliberately includes the rule in production,
 #: so every number has something to be read against.
 DEFAULT_RULES: dict[str, Callable[[float, Path], Outcome]] = {
@@ -158,6 +194,10 @@ DEFAULT_RULES: dict[str, Callable[[float, Path], Outcome]] = {
     "take +10% / stop -5%": take_profit(10, 5),
     "take +20% / stop -10%": take_profit(20, 10),
     "trail 5% armed at +10%": armed_trail(10, 5, stop_pct=10),
+    "hold 5min, then trail 10%": patient(300, 10, hard_stop_pct=30),
+    "hold 15min, then trail 15%": patient(900, 15, hard_stop_pct=40),
+    "trail 25%": trailing(25),
+    "trail 40%": trailing(40),
 }
 
 
@@ -356,6 +396,16 @@ def score(conn: sqlite3.Connection, rules: dict | None = None,
         total_sol = sum(m - 1 for m in multiples)
         wins = sum(1 for m in multiples if m > 1)
 
+        # A rule that has not fired is not being compared - it is being marked
+        # to the same open book as every other rule. `trail 25%` and `trail 5%`
+        # printed the identical figure while one had closed 229 entries and the
+        # other 6, because 96% of the second's number was unrealised. So the
+        # settled average is kept apart, over the entries the rule really
+        # closed, and it is the only one worth ranking on.
+        settled = [o.multiple for o in outcomes if o.reason != "still open"]
+        settled_pct = (sum(m - 1 for m in settled) / len(settled) * 100
+                       if settled else 0.0)
+
         # Which single entry decided this, and what is left without it. A
         # compounded product is a multiplication, so one entry can carry all of
         # it while looking like a row among sixty. That was not a hypothetical
@@ -370,6 +420,8 @@ def score(conn: sqlite3.Connection, rules: dict | None = None,
             "rule": name,
             "entries": len(outcomes),
             "per_entry_pct": per_sol * 100,
+            "settled_pct": settled_pct,
+            "settled": len(settled),
             "total_sol": total_sol,
             "without_top": without_top,
             "top_symbol": token_of_top,
@@ -383,7 +435,9 @@ def score(conn: sqlite3.Connection, rules: dict | None = None,
             "still_open": sum(1 for o in outcomes if o.reason == "still open"),
             "median_ticks": sorted(o.ticks_held for o in outcomes)[len(outcomes) // 2],
         })
-    results.sort(key=lambda r: r["per_entry_pct"], reverse=True)
+    # Ranked on what actually closed, and a rule that has closed almost
+    # nothing sinks rather than borrowing the open book's mark.
+    results.sort(key=lambda r: (r["settled"] >= 20, r["settled_pct"]), reverse=True)
     return results
 
 
