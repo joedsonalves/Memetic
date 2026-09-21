@@ -306,12 +306,27 @@ def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
         if s.max_quiet_min:
             quiet = prices.quiet_for(conn, rung_row["token"])
             if quiet >= 0 and quiet / 60 >= float(s.max_quiet_min):
-                result = close_rung(conn, s, rung_row, tick.price,
-                                    f"stopped trading for {quiet // 60}min")
-                done.append(f"{rung_row['symbol'] or rung_row['token'][:8]} "
-                            f"#{rung_row['idx']} closed - no trade in "
-                            f"{quiet // 60}min "
-                            f"({(result['rung'].multiple - 1) * 100:+.2f}%)")
+                how_long = (f"{quiet}s" if quiet < 120 else f"{quiet // 60}min")
+                why = f"stopped trading for {how_long}"
+                result = close_rung(conn, s, rung_row, tick.price, why)
+                name = rung_row["symbol"] or rung_row["token"][:8]
+                line = (f"{name} #{rung_row['idx']} closed - no trade in "
+                        f"{how_long} "
+                        f"({(result['rung'].multiple - 1) * 100:+.2f}%)")
+                # A token that stopped trading once is a token whose exit was
+                # not available. Closing the entry alone is not enough: the
+                # ladder re-enters the moment the token clears the floor
+                # again, and it does clear it, because the floor reads the
+                # screener's DAILY totals and a daily total does not go quiet.
+                # So the token is blacklisted for the rest of the run.
+                if s.abandon_when_quiet:
+                    store.update(conn, "ladders",
+                                 {"abandoned": why[:300], "closed_at": store.now()},
+                                 "id = ?", (rung_row["ladder_id"],))
+                    store.abandon_token(conn, rung_row["token"], why)
+                    event(conn, rung_row["ladder_id"], "abandoned", why)
+                    line += " - abandoned"
+                done.append(line)
                 continue
 
         if s.max_hold_min:

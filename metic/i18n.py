@@ -351,7 +351,22 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "disparar porque disparar precisa de um preco novo e nenhum esta "
         "vindo. Uma posicao ficou 2h53m num unico bloco enquanto o feed "
         "respondia na hora toda vez. Liquida no ultimo preco que alguem "
-        "realmente pagou. 0 = segurar para sempre."),
+        "realmente pagou. Em 1 minuto isto dispara muito - o feed avanca mais "
+        "ou menos a cada 9 segundos, entao um token sem bloco novo por um "
+        "minuto parou de verdade, mas um token tambem pode ficar um minuto "
+        "quieto e voltar. Veja a configuracao de abandono abaixo para o que "
+        "isso custa. 0 = segurar para sempre."),
+    "ABANDON_WHEN_QUIET": (
+        "Nunca reentrar num token que ficou parado",
+        "Quando uma posicao e fechada por silencio, poe o token na lista "
+        "negra pelo resto da rodada em vez de so fechar a entrada. Um token "
+        "que parou de negociar uma vez e um token cuja saida nao estava "
+        "disponivel, e a escada reentraria nele assim que passasse no piso de "
+        "novo - o que ele passa, porque o piso le os totais diarios do "
+        "screener e um total diario nao fica parado. Saiba o que custa: isto "
+        "e permanente na rodada, e um token que ficou um minuto parado e "
+        "voltou nunca mais e operado. Desligado fecha a entrada e deixa o "
+        "token elegivel."),
     "SCREEN_LIMIT": (
         "Tokens por varredura",
         "Quantos tokens em tendencia puxar por chamada. 100 e o maximo e "
