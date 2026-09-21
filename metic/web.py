@@ -788,7 +788,7 @@ function renderSettings() {
   $("settings").innerHTML = S.groups.map(group =>
     '<div class="k dim" style="margin:14px 0 8px;text-transform:uppercase;letter-spacing:.08em">'
     + esc(group) + "</div><form class=\"settings\">"
-    + byGroup[group].map(f => {
+    + (byGroup[group] || []).map(f => {
       const v = S.settings[f.key];
       const input = f.kind === "bool"
         ? '<input type="checkbox" id="set-' + f.key + '"' + (v ? " checked" : "") + ">"

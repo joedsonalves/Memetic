@@ -151,3 +151,37 @@ def test_the_page_is_balanced(lang):
     page = i18n.translate_page(web.PAGE, lang)
     assert page.count("<script>") == 1 and page.count("</script>") == 1
     assert page.count("<h2>") == page.count("</h2>")
+
+
+# --- the headings and what they index have to agree ----------------------
+
+@pytest.mark.parametrize("lang", ["en", "pt"])
+def test_every_group_heading_has_fields_under_it(lang):
+    """The dashboard buckets fields by `group` and then walks `groups` to
+    render them. Translate one and not the other and `byGroup[group]` is
+    undefined, `.map` throws, and the page dies after the first heading -
+    which is what shipped, and it survived to production because the first
+    heading is "Capital", the one word identical in both languages.
+    """
+    groups = i18n.translate_groups(settings.GROUPS, lang)
+    fields = i18n.translate_fields(settings.describe(), lang)
+    buckets = {f["group"] for f in fields}
+    orphans = [g for g in groups if g not in buckets]
+    assert not orphans, f"headings with no fields under them in {lang}: {orphans}"
+
+
+@pytest.mark.parametrize("lang", ["en", "pt"])
+def test_no_field_lands_in_a_group_the_page_never_renders(lang):
+    """The other direction: a field whose group is not in the list is a
+    setting that silently cannot be edited."""
+    groups = set(i18n.translate_groups(settings.GROUPS, lang))
+    fields = i18n.translate_fields(settings.describe(), lang)
+    lost = sorted({f["group"] for f in fields} - groups)
+    assert not lost, f"fields in a group that is never rendered in {lang}: {lost}"
+
+
+def test_the_settings_renderer_survives_an_unknown_group():
+    """Belt and braces. A mismatch should cost one empty heading, never the
+    whole page - this dashboard has gone blank three times now."""
+    script = script_of(web.PAGE)
+    assert "(byGroup[group] || [])" in script
