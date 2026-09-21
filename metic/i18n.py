@@ -161,6 +161,33 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "operar. Medido em +2,3% de pico mediano abaixo de 0,45 contra +45% "
         "na faixa 0,55-0,65, mas essa separacao NAO sobrevive ao filtro de "
         "atividade, entao isto sai desligado. 0 = desligado."),
+    "BLOWOFF_RATIO": (
+        "Blow-off: media rapida sobre a lenta",
+        "Recusa uma entrada quando a media de 60s esta este tanto acima da "
+        "media de 300s E a inclinacao abaixo e mais ingreme que o ajuste de "
+        "inclinacao. Essa combinacao e um topo de exaustao, e e a coisa mais "
+        "clara que as medias moveis acharam: esses momentos chegam a +50% "
+        "tanto quanto qualquer outro, e depois TERMINAM em -46,7%, com "
+        "metade deles colapsando abaixo de -50%. Mesma alta, queda ruinosa. "
+        "Precisa de historico de preco, entao so fala sobre um token que ja "
+        "esta sendo precificado - que e a maioria das entradas, ja que uma "
+        "escada faz varias. 0 = desligado."),
+    "BLOWOFF_SLOPE_PCT": (
+        "Blow-off: inclinacao",
+        "A segunda metade do teste de exaustao, em porcento por minuto sobre "
+        "a janela lenta. As duas condicoes tem que valer: razao alta sozinha "
+        "e um token que apenas subiu, e inclinacao ingreme sozinha e um token "
+        "que esta se movendo. Juntas sao um movimento vertical sem nada por "
+        "baixo. 0 = desligado."),
+    "DEAD_ZONE_VOL_PCT": (
+        "Zona morta: volatilidade de 1 min abaixo de",
+        "Recusa uma entrada quando as duas medias estao a menos de 3% uma da "
+        "outra E o ultimo minuto variou menos que isto. Nada esta "
+        "acontecendo - medido, esses momentos chegam a um pico mediano de "
+        "4,6% contra 11,6% de todo o resto, e colapsam apenas 8% das vezes. "
+        "Sao inofensivos, nao perigosos, e por isso isto sai DESLIGADO: "
+        "libera uma vaga em vez de evitar uma perda, e ainda nao ha limite de "
+        "vagas. Ligue junto com um teto de tokens abertos. 0 = desligado."),
     "MAX_SAME_TICKER": (
         "Outros contratos com o mesmo ticker",
         "Recusa um token cujo ticker ja apareceu neste tanto de OUTROS "
