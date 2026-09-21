@@ -56,6 +56,15 @@ class Rung:
 
     @property
     def pnl(self) -> float:
+        """What the entry made. **`result` is already net of fees** - `close`
+        stores `returned - fees` - so nothing is subtracted again here.
+
+        Worth saying out loud, because subtracting `fees` a second time looks
+        exactly like the right thing to do and costs the fee twice. It was
+        being done in `realized_all`, which is what the bankroll is sized
+        against, so every new ladder was staked against a bankroll short by
+        the whole fee bill.
+        """
         return (self.result - self.stake) if self.result is not None else 0.0
 
     @property

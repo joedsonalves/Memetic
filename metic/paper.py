@@ -370,7 +370,19 @@ def run_guards(conn: sqlite3.Connection, s: Any, observed: dict[str, dict]) -> l
 # --- entering -----------------------------------------------------------
 
 def realized_all(conn: sqlite3.Connection) -> float:
-    row = store.row(conn, "SELECT COALESCE(SUM(result - stake - fees), 0) AS total "
+    """Realised profit over everything, after fees.
+
+    `result` is stored net - `Ladder.close` writes `returned - fees` - so the
+    fee is already gone. This used to subtract it a second time, which put
+    "Realised all" of +3.42 SOL on the dashboard beside "Realised today" of
+    +4.68 on a book where every trade was from today, with the missing 1.26
+    sitting in the fees card between them.
+
+    It was not only a display error. `effective_bankroll` reads this, so every
+    new ladder was being sized against a bankroll short by the entire fee
+    bill, and the gap grows with every trade.
+    """
+    row = store.row(conn, "SELECT COALESCE(SUM(result - stake), 0) AS total "
                           "FROM rungs WHERE result IS NOT NULL")
     return (row or {}).get("total") or 0.0
 
@@ -401,8 +413,19 @@ def deployed(conn: sqlite3.Connection) -> float:
 
 
 def realized_today(conn: sqlite3.Connection) -> float:
-    row = store.row(conn, "SELECT COALESCE(SUM(realized), 0) AS total FROM ladders "
-                          "WHERE day = ?", (store.today(),))
+    """Today's realised profit, after fees - the same arithmetic as
+    `realized_all`, over a day rather than over everything.
+
+    It used to read `ladders.realized`, a stored column. That column was
+    right, but it is a total written at save time, and the figure beside it
+    was computed from the rungs - so the two could drift apart and did. Both
+    are computed the same way now, from the same rows, and neither subtracts
+    the fee a second time.
+    """
+    row = store.row(conn,
+                    "SELECT COALESCE(SUM(r.result - r.stake), 0) AS total "
+                    "FROM rungs r JOIN ladders l ON l.id = r.ladder_id "
+                    "WHERE r.result IS NOT NULL AND l.day = ?", (store.today(),))
     return (row or {}).get("total") or 0.0
 
 
