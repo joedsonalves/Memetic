@@ -163,8 +163,8 @@ def test_the_score_says_which_entry_decided_it():
         assert row["entries"] == 3
         assert row["top_symbol"] == "CCCC"
         # The whole total is one token, and the column has to show it.
-        assert row["compounded"] > 20
-        assert row["without_top"] < 1.1
+        assert row["per_entry_pct"] > 200
+        assert row["without_top"] < 1
     finally:
         conn.close()
 
@@ -193,3 +193,45 @@ def test_the_signature_reports_what_it_measured():
     out = replay.signature(timed((0, 100), (3, 110), (6, 121), (9, 133)))
     assert out["blocks"] == 4
     assert out["max_jump"] == pytest.approx(1.1)
+
+
+def liq(*triples):
+    """(seconds, price, liquidity) - the pool tell needs all three."""
+    return [{"at": at, "price": p, "liquidity": l, "block_id": at}
+            for at, p, l in triples]
+
+
+def test_a_different_pool_is_not_a_different_price():
+    # 7s5kfdQE: 7.14e-05 at $12,705 of liquidity, then 8.57e-04 at $146,497,
+    # then back. The price and its liquidity come from the same route in the
+    # same call, so when both jump together the answer came from elsewhere.
+    switched = liq((0, 7.14e-05, 12705), (3, 8.57e-04, 146497),
+                   (6, 7.22e-05, 12550), (9, 7.30e-05, 12600))
+    assert [t["price"] for t in replay.despike(switched)] == [7.14e-05, 7.22e-05, 7.30e-05]
+    assert replay.signature(switched)["path"] == "pool"
+
+
+def test_a_pool_switch_lasting_two_readings_loses_both():
+    # This is what made a +1542% entry: the first reading was dropped and the
+    # second kept, because the second agreed with the first. Comparing against
+    # the last SURVIVING tick rather than the raw previous one is the fix.
+    twice = liq((0, 3.09e-05, 8081), (3, 5.12e-04, 133350), (6, 5.30e-04, 133260),
+                (9, 3.28e-05, 133265), (12, 3.30e-05, 8100))
+    kept = [t["price"] for t in replay.despike(twice)]
+    assert 5.12e-04 not in kept and 5.30e-04 not in kept
+
+
+def test_a_real_move_with_steady_liquidity_is_kept():
+    # Liquidity that does not move says the pool did not change, so the price
+    # change is the token's own.
+    real = liq((0, 100, 50000), (3, 400, 52000), (300, 380, 51000), (600, 420, 53000))
+    assert replay.despike(real) == real
+
+
+def test_the_score_reports_an_equal_stake_average():
+    from metic import store
+    conn = store.connect(":memory:")
+    try:
+        assert replay.score(conn) == []
+    finally:
+        conn.close()
