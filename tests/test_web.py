@@ -82,3 +82,29 @@ def test_tooltips_inside_tables_use_the_native_title():
     # scroll container. Outside one it is the readable option.
     assert "const hint = (t) =>" in web.PAGE and 'title="' in web.PAGE
     assert 'class="tip"' in web.PAGE
+
+
+def test_the_bankroll_card_shows_what_the_bot_actually_sizes_against():
+    # It used to show the raw setting, which never moves - so the dashboard
+    # said 100 SOL while new ladders were being sized against 98.5. A number on
+    # screen that is not the number being used is worse than no number.
+    from metic import paper, settings as st
+    conn = store.connect(":memory:")
+    try:
+        values = {f.key: f.default for f in st.FIELDS}
+        values["BANKROLL_SOL"] = 100.0
+        s = st.Settings(values)
+        # a realised loss the card has to reflect
+        pid = store.insert(conn, "ladders", {
+            "token": "T", "day": store.today(), "opened_at": store.now(),
+            "opening_stake": 1.0, "next_stake": 1.0})
+        store.insert(conn, "rungs", {
+            "ladder_id": pid, "idx": 1, "stake": 1.0, "opened_at": store.now(),
+            "result": 0.5, "fees": 0.0})
+        card = web.money(conn, s)
+        assert card["started"] == 100.0
+        assert card["bankroll"] < 100.0
+        assert card["bankroll"] == paper.effective_bankroll(conn, s)
+        assert card["next_open"] < 1.0
+    finally:
+        conn.close()

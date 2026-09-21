@@ -84,9 +84,18 @@ def money(conn: sqlite3.Connection, s: Any) -> dict:
         "       COALESCE(SUM(result > stake), 0) wins "
         "FROM rungs WHERE result IS NOT NULL") or {}
     deployed = paper.deployed(conn)
-    bankroll = float(s.bankroll_sol or 0)
+    # The card used to show the raw setting, which never moves - so the
+    # dashboard said 100 SOL while the bot was quietly sizing new ladders
+    # against 98.5. The number on screen has to be the number being used, or
+    # it is worse than no number at all.
+    started = float(s.bankroll_sol or 0)
+    bankroll = paper.effective_bankroll(conn, s)
     return {
         "bankroll": bankroll,
+        "started": started,
+        "grown": bankroll - started,
+        "compounding": bool(s.compound_bankroll),
+        "next_open": bankroll * float(s.stake_pct or 0) / 100,
         "deployed": deployed,
         "free": bankroll - deployed,
         "realized_today": paper.realized_today(conn),
@@ -367,7 +376,13 @@ function renderMoney() {
 
   const used = m.bankroll ? Math.min(100, m.deployed / m.bankroll * 100) : 0;
   $("money").innerHTML = [
-    ["Bankroll", sol(m.bankroll, 2), ""],
+    ["Bankroll", sol(m.bankroll, 3)
+      + (m.compounding
+          ? '<div class="k ' + sign(m.grown) + '" style="text-transform:none">'
+            + (m.grown >= 0 ? "+" : "") + m.grown.toFixed(3) + " on "
+            + m.started.toFixed(0) + "</div>"
+          : '<div class="k dim" style="text-transform:none">flat</div>'), ""],
+    ["Next new ladder", sol(m.next_open, 4), ""],
     ["Deployed", sol(m.deployed, 3),
      '<div class="bar"><i style="width:' + used + '%"></i></div>'],
     ["Free", sol(m.free, 3), ""],
