@@ -47,8 +47,16 @@ def open_entries(conn: sqlite3.Connection, s: Any) -> list[dict]:
         price = row["last_price"] or row["entry_price"]
         value = row["qty"] * price
         tick = prices.latest(conn, row["token"])
+        # How much of this position's number rests on a single reading. The
+        # honest answer to "is that 125% real?", computed rather than asserted.
+        path = replay.signature(prices.history(conn, row["token"],
+                                               since=row["opened_at"],
+                                               limit=5000))
         out.append({
             **row,
+            "path": path["path"],
+            "path_blocks": path["blocks"],
+            "path_max_jump": path["max_jump"],
             "price_now": price,
             "value": value,
             "pnl": value - row["stake"],
@@ -458,16 +466,40 @@ function renderStudy() {
     + "</div>";
 }
 
+// The answer to "is that percentage real?", computed from the path rather than
+// asserted. A real climb and a bad quote do not look alike.
+function pathBadge(r) {
+  const n = r.path_blocks || 0, jump = r.path_max_jump || 0;
+  const tail = n + " blocks, largest single move " + jump.toFixed(2) + "x.";
+  if (r.path === "gradual")
+    return '<span class="up" title="Every move was confirmed by the next block. '
+      + tail + '">gradual</span>';
+  if (r.path === "jumped")
+    return '<span class="warn" title="One reading carries much of this result and nothing '
+      + 'has contradicted it yet. ' + tail + '">jumped ' + jump.toFixed(1) + 'x</span>';
+  if (r.path === "spiked")
+    return '<span class="down" title="An excursion in this path fully retraced within '
+      + 'seconds - a quote nobody could have traded at. ' + tail + '">spiked</span>';
+  return '<span class="dim" title="Too few blocks recorded yet to say anything.">–</span>';
+}
+
 function renderEntries() {
   const rows = S.entries || [];
   if (!rows.length) { $("entries").innerHTML =
     '<div class="empty">Nothing open. The runner enters when a token clears the floor.</div>'; return; }
   $("entries").innerHTML = '<div class="scroll"><table><thead><tr>'
-    + ["Token", "Entry", "Now", "Peak", "Stop sits at", "From peak", "P&L", "Staked", "Age", ""]
+    + ["Token", "Entry", "Now", "Peak", "Stop sits at", "From peak", "P&L", "Path", "Staked", "Age", ""]
         .map((h, i) => "<th>" + h
           + (h === "Stop sits at" ? hint("Where the trailing stop currently sits, and what "
               + "the position would return if it filled exactly there. The peak starts at "
               + "entry, so this is the stop-loss too.") : "")
+          + (h === "Path" ? hint("How this position's number was built, so you never have "
+              + "to take a big percentage on faith. GRADUAL: every move was small enough "
+              + "that the next block agreed - BMW climbed 2.4x across 541 blocks with a "
+              + "largest single move of 1.02x. JUMPED: one reading carries much of the "
+              + "result and nothing has contradicted it yet. SPIKED: the path contains an "
+              + "excursion that fully retraced within seconds, which is what a quote nobody "
+              + "could trade at looks like - SCAM printed 15.8x for nine seconds.") : "")
           + "</th>").join("")
     + "</tr></thead><tbody>" + rows.map(r => "<tr>"
       + "<td><b>" + esc(r.symbol || short(r.token)) + "</b> <span class=\"dim\">#" + r.idx + "</span>"
@@ -479,6 +511,7 @@ function renderEntries() {
         + pct((r.would_return - 1) * 100, 1) + "</span></td>"
       + '<td class="' + sign(r.from_peak_pct) + '">' + pct(r.from_peak_pct, 1) + "</td>"
       + '<td class="' + sign(r.pnl_pct) + '">' + pct(r.pnl_pct) + "</td>"
+      + "<td>" + pathBadge(r) + "</td>"
       + "<td>" + sol(r.stake, 3) + "</td>"
       + '<td class="dim">' + ago(r.opened_at) + "</td>"
       + '<td class="row" style="justify-content:flex-end">'

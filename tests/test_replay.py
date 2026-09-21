@@ -167,3 +167,29 @@ def test_the_score_says_which_entry_decided_it():
         assert row["without_top"] < 1.1
     finally:
         conn.close()
+
+
+def test_a_gradual_climb_and_a_bad_quote_do_not_look_alike():
+    # The answer to "is that 125% real?", computed rather than asserted.
+    # BMW: 2.4x across hundreds of blocks, largest single move 1.02x.
+    climb = timed(*[(i * 5, 100 * (1.01 ** i)) for i in range(60)])
+    assert replay.signature(climb)["path"] == "gradual"
+
+    # SCAM: 15.8x for nine seconds, then back where it started.
+    spike = timed((0, 100), (3, 1580), (6, 1580), (9, 101), (12, 100), (15, 102))
+    assert replay.signature(spike)["path"] == "spiked"
+
+    # A jump nothing has contradicted yet: real so far, but one reading carries
+    # it, and the badge says so rather than pretending either way.
+    jump = timed((0, 100), (3, 200), (300, 210), (600, 205), (900, 208))
+    assert replay.signature(jump)["path"] == "jumped"
+
+
+def test_a_path_too_short_to_judge_says_so():
+    assert replay.signature(timed((0, 100), (3, 101)))["path"] == "short"
+
+
+def test_the_signature_reports_what_it_measured():
+    out = replay.signature(timed((0, 100), (3, 110), (6, 121), (9, 133)))
+    assert out["blocks"] == 4
+    assert out["max_jump"] == pytest.approx(1.1)
