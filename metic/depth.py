@@ -54,17 +54,27 @@ SIGNATURE_LIMIT = 100
 
 #: Solana RPC accepts a JSON array of calls in one POST. Measured: 30
 #: getTransaction in 0.85s against the public node, versus thirty round trips.
-BATCH_LIMIT = 30
+BATCH_LIMIT = 12
+
+#: A trade smaller than this is not someone taking a position. Measured on a
+#: token up 250% with $100k of liquidity, real swaps ran $45 to $1,102 - and
+#: alongside them sat trades of $0.58. Ten trades of fifty cents and ten
+#: trades of a thousand dollars give the same count and are not the same
+#: token, which is the whole reason a count is not enough.
+TINY_USD = 5.0
 
 
 @dataclass(frozen=True)
 class Depth:
     trades: int             # in the window asked for
     window_sec: int
-    avg_usd: float          # 0 when no transaction could be read
-    buys: int
-    sells: int
-    covered_sec: int        # how far back the signatures actually reached
+    avg_usd: float           # 0 when no transaction could be read
+    covered_sec: int         # how far back the signatures actually reached
+    median_usd: float = 0.0  # the typical trade, which an average hides
+    tiny_share: float = 0.0  # fraction under TINY_USD - bot noise, not trading
+    read: int = 0            # how many swaps could actually be sized
+    buys: int = 0
+    sells: int = 0
     saturated: bool = False  # the window held more swaps than one call returns
 
     @property
@@ -127,28 +137,33 @@ def signatures(pair: str, limit: int = SIGNATURE_LIMIT) -> list[dict]:
     return [s for s in result if s.get("blockTime")]
 
 
-def trade_sizes(pair_sigs: list[str], sol_price: float) -> tuple[float, int, int]:
-    """Average USD per swap, and how many were buys against sells.
+def trade_sizes(pair_sigs: list[str], token: str,
+                token_price: float) -> tuple[list[float], int, int]:
+    """The USD size of each swap, read from the pool's own token balance.
 
-    Read from the pool's own SOL balance: it rises when someone buys and falls
-    when someone sells, and the size of the change is the size of the trade.
-    The public node does not serve every transaction - 9 of 30 came back in
-    testing - so this returns what it could read and says nothing about the
-    rest, rather than averaging over a sample it pretends is complete.
+    The first attempt read the signer's SOL delta and returned $0.42, $0.01
+    and $0.00 on tokens that plainly trade for more. Two things were wrong
+    with it. A pool account carries transactions that are not swaps at all -
+    EMBER pays holders every fifteen minutes and every payment lands there -
+    and the signer's delta is mostly the fee on those. The WSOL side is no
+    better: pump pools settle in native SOL, so the WSOL balance that does
+    move belongs to a fee account and reads a $1,102 trade as $1.18.
 
-    **This number is not yet trustworthy, and the size thresholds ship off
-    because of it.** Measured live it returned $0.42, $0.01 and $0.00 per
-    trade on tokens that plainly trade for more. Two reasons, both real: the
-    signatures on a pool account include transactions that are not swaps at
-    all - EMBER pays holders every fifteen minutes and every payment lands
-    here - and the SOL delta of the signer includes the fee, so a non-swap
-    reads as a few cents rather than as nothing. Sizing properly means reading
-    the pool's own token balance change, which is the next piece of work. The
-    trade *count* above does not depend on any of this and is what the
-    measurements said to filter on anyway.
+    The token side is the one that cannot lie. However a swap is routed, the
+    pool's balance of the token changes by exactly what was traded, and
+    multiplying by the price we already hold gives the size in dollars. A
+    transaction that does not move the token is not a swap and is skipped
+    rather than counted as zero.
+
+    Measured on BMW this way: $1,102, $261, $128, $45 and $0.58 - a real
+    distribution, in a token where the SOL-side reading had said five cents.
+
+    Returns every size it could read, because the average alone hides the
+    thing worth seeing: ten trades of fifty cents and ten trades of a
+    thousand dollars are not the same token, and they have the same count.
     """
-    if not pair_sigs or sol_price <= 0:
-        return 0.0, 0, 0
+    if not pair_sigs or token_price <= 0:
+        return [], 0, 0
     batch = [{"jsonrpc": "2.0", "id": i, "method": "getTransaction",
               "params": [s, {"encoding": "jsonParsed",
                              "maxSupportedTransactionVersion": 0}]}
@@ -156,31 +171,39 @@ def trade_sizes(pair_sigs: list[str], sol_price: float) -> tuple[float, int, int
     try:
         out = _post(config.RPC_URL, batch, timeout=45)
     except MeticError:
-        return 0.0, 0, 0
+        return [], 0, 0
     if not isinstance(out, list):
-        return 0.0, 0, 0
+        return [], 0, 0
 
     sizes: list[float] = []
     buys = sells = 0
     for item in out:
-        meta = ((item or {}).get("result") or {}).get("meta") or {}
-        pre, post = meta.get("preBalances") or [], meta.get("postBalances") or []
-        if not pre or not post:
-            continue
-        delta = (post[0] - pre[0]) / 1e9
-        usd = abs(delta) * sol_price
-        if usd <= 0:
-            continue
-        sizes.append(usd)
-        if delta < 0:
-            buys += 1        # the signer spent SOL
-        else:
+        result = (item or {}).get("result") or {}
+        meta = result.get("meta") or {}
+        pre = {b["accountIndex"]: b for b in meta.get("preTokenBalances") or []}
+        post = {b["accountIndex"]: b for b in meta.get("postTokenBalances") or []}
+        delta = 0.0
+        for index, balance in post.items():
+            if balance.get("mint") != token:
+                continue
+            before = float(((pre.get(index) or {}).get("uiTokenAmount") or {})
+                           .get("uiAmount") or 0)
+            after = float((balance.get("uiTokenAmount") or {}).get("uiAmount") or 0)
+            if abs(after - before) > abs(delta):
+                delta = after - before
+        if delta == 0:
+            continue        # not a swap in this token
+        sizes.append(abs(delta) * token_price)
+        # The pool GAINS tokens when someone sells into it.
+        if delta > 0:
             sells += 1
-    return (sum(sizes) / len(sizes) if sizes else 0.0), buys, sells
+        else:
+            buys += 1
+    return sizes, buys, sells
 
 
 def measure(conn: sqlite3.Connection, token: str, window_sec: int,
-            sol_price: float = 0.0) -> Depth | None:
+            token_price: float = 0.0) -> Depth | None:
     """Two calls: the swaps, then a batch of them read for size."""
     pair = pair_address(conn, token)
     if not pair:
@@ -191,31 +214,61 @@ def measure(conn: sqlite3.Connection, token: str, window_sec: int,
     times = [s["blockTime"] for s in sigs]
     newest = max(times)
     in_window = [s for s in sigs if newest - s["blockTime"] <= window_sec]
-    avg, buys, sells = (trade_sizes([s["signature"] for s in in_window], sol_price)
-                        if sol_price else (0.0, 0, 0))
+    sizes, buys, sells = (trade_sizes([s["signature"] for s in in_window],
+                                      token, token_price)
+                          if token_price else ([], 0, 0))
+    sizes.sort()
+    avg = sum(sizes) / len(sizes) if sizes else 0.0
+    median = sizes[len(sizes) // 2] if sizes else 0.0
+    tiny = (sum(1 for x in sizes if x < TINY_USD) / len(sizes)) if sizes else 0.0
     covered = newest - min(times)
     # One call returns at most SIGNATURE_LIMIT swaps. When they all landed
     # inside the window, the token is busier than this can see and `trades` is
     # a floor rather than a count - which is the right answer for a "at least
     # N" test and the wrong one for anything else, so `saturated` says which.
     return Depth(trades=len(in_window), window_sec=window_sec, avg_usd=avg,
+                 median_usd=median, tiny_share=tiny, read=len(sizes),
                  buys=buys, sells=sells, covered_sec=covered,
                  saturated=len(sigs) >= SIGNATURE_LIMIT and covered <= window_sec)
 
 
 def verdict(depth: Depth | None, s: Any) -> tuple[bool, str]:
-    """Is this token busy enough to get into and out of quickly?"""
+    """Is this token busy enough, with real money, to get into and out of?
+
+    Joedson's question, and the one a trade count cannot answer: *would you
+    trust ten trades if each was under a dollar?* No - and that is exactly
+    what some of these tokens are. On a token up 250% with $100k of
+    liquidity, real swaps ran $45 to $1,102 with $0.58 trades sitting beside
+    them. Ten of the first and ten of the second give the same count.
+
+    So there are three questions here, and the count is only the first.
+    """
     if depth is None:
         return (not s.depth_required), "depth unreadable"
+
     need = float(s.min_trades_in_window or 0)
     if need and depth.trades < need:
         return False, f"only {depth.trades} trades in {depth.window_sec}s, needs {need:g}"
-    floor = float(s.min_avg_trade_usd or 0)
-    if floor and depth.avg_usd and depth.avg_usd < floor:
-        return False, f"average trade ${depth.avg_usd:,.0f} below ${floor:,.0f}"
-    ceiling = float(s.max_avg_trade_usd or 0)
-    if ceiling and depth.avg_usd > ceiling:
-        # Few large trades is a token being moved, not traded. Above $300 in
-        # this database, nothing reached +50%.
-        return False, f"average trade ${depth.avg_usd:,.0f} above ${ceiling:,.0f}"
-    return True, f"{depth.trades} trades in {depth.window_sec}s"
+
+    # Sizes come from a batch the public node throttles, so some windows
+    # cannot be sized at all. That is not evidence of a bad token.
+    if depth.read:
+        floor = float(s.min_median_trade_usd or 0)
+        if floor and depth.median_usd < floor:
+            return False, (f"typical trade ${depth.median_usd:,.2f} below "
+                           f"${floor:,.2f} - busy with nothing")
+        most = float(s.max_tiny_share_pct or 0)
+        if most and depth.tiny_share * 100 > most:
+            return False, (f"{depth.tiny_share * 100:.0f}% of trades under "
+                           f"${TINY_USD:g} - bot noise, not trading")
+        ceiling = float(s.max_avg_trade_usd or 0)
+        if ceiling and depth.avg_usd > ceiling:
+            # Few large trades is a token being moved, not traded.
+            return False, f"average trade ${depth.avg_usd:,.0f} above ${ceiling:,.0f}"
+    elif s.depth_required:
+        return False, "could not size any trade"
+
+    if depth.read:
+        return True, (f"{depth.trades} trades in {depth.window_sec}s, "
+                      f"typical ${depth.median_usd:,.2f}")
+    return True, f"{depth.trades} trades in {depth.window_sec}s, sizes unread"
