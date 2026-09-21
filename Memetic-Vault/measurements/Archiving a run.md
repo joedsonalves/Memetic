@@ -29,6 +29,28 @@ and the research data was preserved. So the entry counts here are larger than
 the numbers quoted in [[Where the money actually is]], which were taken
 earlier in the day.
 
+## Run 2 — closed 2026-09-21 17:42
+
+```
+data/archive/memetic-run2-clean-collection-20260921-174213.db
+
+  39,028 observations      4,492 entries       780 watches
+  82,224 ticks               777 ladders       integrity: ok
+  32,261 refusals
+
+  of those ticks, 47,278 are `source='watch'` - tokens the floor REFUSED,
+  priced for thirty minutes and never traded. 57% of the price history in
+  this run is from the region the old training set could not see.
+```
+
+Joedson called this one clean, and for price data it is: no two-feed
+contamination, one ruler throughout. **It is not clean for judging the
+floor.** Two settings changes land inside it — the gates that were never
+firing (PR #32) and `MAX_QUIET_MIN` 30 → 1 (PR #34) — so a measurement of the
+*filter* over this run averages three configurations. A measurement of price
+paths, which is what [[What the moving averages actually say]] and
+[[One ticker, seventeen contracts]] both are, is unaffected: a tick is a tick.
+
 ## How
 
 ```
