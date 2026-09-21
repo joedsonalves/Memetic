@@ -67,6 +67,12 @@ def open_entries(conn: sqlite3.Connection, s: Any) -> list[dict]:
                               if watcher.peak else 0),
             "would_return": watcher.outcome(),
             "age_sec": store.now() - row["opened_at"],
+            # Two different problems that used to wear one label. An old
+            # tick means the TOKEN stopped trading - the price is real, just
+            # not moving. A feed that stopped answering is our problem, and
+            # only that one deserves alarm.
+            "quiet_sec": prices.quiet_for(conn, row["token"]),
+            "feed_sec": prices.feed_age(conn, row["token"]),
             "stale": prices.is_stale(tick, float(s.stale_price_sec or 0)),
         })
     return out
@@ -483,6 +489,31 @@ function pathBadge(r) {
   return '<span class="dim" title="Too few blocks recorded yet to say anything.">–</span>';
 }
 
+// "stale price" used to mean both of these, which are opposite problems.
+// The feed answering instantly with the same block is a dead TOKEN; the feed
+// not answering at all is a dead FEED. One position sat 2h53m on one block
+// while the feed was perfectly healthy.
+function healthBadge(r) {
+  const feed = r.feed_sec, quiet = r.quiet_sec;
+  if (feed > 120)
+    return ' <span class="down" title="The price feed has not answered for this '
+      + 'token in ' + mins(feed) + '. This one is ours, not the token.">feed down</span>';
+  if (r.stale)
+    return ' <span class="warn" title="Nobody has traded this token for '
+      + mins(quiet) + '. The feed is answering instantly - there is simply nothing '
+      + 'new to report. The price shown is the last one anyone really paid, and a '
+      + 'trailing stop cannot fire without a new one.">not traded ' + mins(quiet)
+      + "</span>";
+  return "";
+}
+
+function mins(sec) {
+  if (sec < 0) return "ever";
+  if (sec < 90) return sec + "s";
+  if (sec < 5400) return Math.round(sec / 60) + "m";
+  return (sec / 3600).toFixed(1) + "h";
+}
+
 function renderEntries() {
   const rows = S.entries || [];
   if (!rows.length) { $("entries").innerHTML =
@@ -503,7 +534,7 @@ function renderEntries() {
           + "</th>").join("")
     + "</tr></thead><tbody>" + rows.map(r => "<tr>"
       + "<td><b>" + esc(r.symbol || short(r.token)) + "</b> <span class=\"dim\">#" + r.idx + "</span>"
-        + (r.stale ? ' <span class="warn">stale price</span>' : "") + "</td>"
+        + healthBadge(r) + "</td>"
       + "<td>" + px(r.entry_price) + "</td>"
       + "<td>" + px(r.price_now) + "</td>"
       + "<td class=\"dim\">" + px(r.peak_price) + "</td>"

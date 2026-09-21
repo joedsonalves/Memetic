@@ -206,13 +206,46 @@ def latest(conn: sqlite3.Connection, token: str) -> dict | None:
         (token,))
 
 
-def is_stale(tick: dict | None, max_age_sec: float) -> bool:
-    """Has the feed stopped, as opposed to the market being quiet?
+def note_seen(conn: sqlite3.Connection, ticks: Iterable[Tick]) -> None:
+    """Record that the feed answered for these mints, whatever it said.
 
-    The distinction the `blockId` exists for. A price that stopped updating
-    because nothing traded is a real price; one that stopped because the feed
-    broke is not, and trailing a stop against it would sell on a number nobody
-    is offering.
+    `save` writes a row only when the block advances, so the newest tick says
+    when the token last **traded**. It says nothing about whether the feed is
+    working. Before this existed the dashboard read one for the other and
+    called a token nobody was trading a broken price feed.
+    """
+    for tick in ticks:
+        conn.execute("INSERT OR REPLACE INTO feed_seen (token, at, block_id) "
+                     "VALUES (?, ?, ?)", (tick.token, tick.at, tick.block_id))
+    conn.commit()
+
+
+def feed_age(conn: sqlite3.Connection, token: str) -> int:
+    """Seconds since the feed last answered for this token, or -1 if never."""
+    row = store.row(conn, "SELECT at FROM feed_seen WHERE token = ?", (token,))
+    return (store.now() - int(row["at"])) if row else -1
+
+
+def quiet_for(conn: sqlite3.Connection, token: str) -> int:
+    """Seconds since this token last actually traded, or -1 if never seen.
+
+    Measured from the newest tick, which exists only because a block advanced.
+    A token can sit here for hours while the feed answers instantly every
+    time - CASH went 2h53m with the same blockId - and that is not a feed
+    problem, it is a position nobody can get out of.
+    """
+    row = latest(conn, token)
+    return (store.now() - int(row["at"])) if row else -1
+
+
+def is_stale(tick: dict | None, max_age_sec: float) -> bool:
+    """Is this tick too old to trail a stop against?
+
+    **This is about the tick, not the feed.** Since ticks are deduplicated by
+    block, an old tick means the token has not traded - which is a real and
+    correct price, just an unhelpful one. Use `feed_age` to ask whether the
+    feed itself has stopped; they are different questions and for a while this
+    function was answering the wrong one under the right name.
     """
     if not tick:
         return True

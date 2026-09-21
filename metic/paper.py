@@ -233,6 +233,9 @@ def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
 
     ticks = prices.fetch({r["token"] for r in rungs})
     prices.save(conn, ticks.values())
+    # Whatever it said, it answered. Recorded separately from the ticks so a
+    # token nobody is trading is never mistaken for a feed that stopped.
+    prices.note_seen(conn, ticks.values())
     done: list[str] = []
 
     for rung_row in rungs:
@@ -267,6 +270,23 @@ def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
                         f"#{rung_row['idx']} stopped at {tick.price:.8g} "
                         f"({(result['rung'].multiple - 1) * 100:+.2f}%)")
             continue
+
+        # A token that has stopped trading is a position with no exit. The
+        # trailing stop cannot fire, because firing needs a new price and no
+        # new price is coming. CASH sat 2h53m on one block while the feed
+        # answered instantly every time - the feed was fine, the token was
+        # over. Holding it costs nothing but it also cannot end, so it ends
+        # here, at the last price anyone actually paid.
+        if s.max_quiet_min:
+            quiet = prices.quiet_for(conn, rung_row["token"])
+            if quiet >= 0 and quiet / 60 >= float(s.max_quiet_min):
+                result = close_rung(conn, s, rung_row, tick.price,
+                                    f"stopped trading for {quiet // 60}min")
+                done.append(f"{rung_row['symbol'] or rung_row['token'][:8]} "
+                            f"#{rung_row['idx']} closed - no trade in "
+                            f"{quiet // 60}min "
+                            f"({(result['rung'].multiple - 1) * 100:+.2f}%)")
+                continue
 
         if s.max_hold_min:
             age_min = (store.now() - rung_row["opened_at"]) / 60
@@ -410,6 +430,7 @@ def run_entries(conn: sqlite3.Connection, s: Any,
         try:
             priced = prices.fetch(c["token"] for c in candidates)
             prices.save(conn, priced.values())
+            prices.note_seen(conn, priced.values())
         except MeticError:
             return ["the price feed is unreachable - no entries this pass"]
 
