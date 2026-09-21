@@ -220,6 +220,15 @@ CREATE TABLE IF NOT EXISTS ticks (
     block_id  INTEGER,                       -- how a stale feed is detected
     source    TEXT NOT NULL DEFAULT ''
 );
+-- A mint has no swaps on it; the swaps are on the pool. Looking the pool up
+-- costs a call, and a token's main pool does not change, so it is looked up
+-- once and kept. Without this the depth check would cost more than it saves.
+CREATE TABLE IF NOT EXISTS pairs (
+    token   TEXT PRIMARY KEY,
+    pair    TEXT NOT NULL,
+    seen_at INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_ticks_token ON ticks(token, at DESC);
 CREATE INDEX IF NOT EXISTS idx_ticks_at ON ticks(at DESC);
 
