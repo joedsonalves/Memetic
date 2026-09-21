@@ -23,6 +23,7 @@ conflate them.**
 - [[The entry filter, stacked and validated]] — +23.8pp out of sample, and what it hides
 - [[One ticker, seventeen contracts]] — a farm cloning whatever is trending
 - [[What the moving averages actually say]] — no entry trigger, two exclusions
+- [[There is no treated database]] — how to refer to a run, and re-run any measurement
 - [[Archiving a run]] — where the runs went, and what to check after a reset
 
 ## Decisions
