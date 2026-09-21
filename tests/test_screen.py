@@ -234,11 +234,11 @@ def test_a_token_can_be_abandoned_before_it_was_ever_screened(conn):
 
 def test_rates_are_measured_between_looks_not_read_off_a_total(conn):
     s = make_settings()
-    first = screen.observe(gmgn_row(volume=100_000, swaps=1000, buys=600, sells=400), NOW)
+    first = screen.look(conn, gmgn_row(volume=100_000, swaps=1000, buys=600, sells=400), NOW)
     screen.record(conn, first, screen.judge(first, s, screen.floor_from(s)))
 
-    later = screen.observe(gmgn_row(volume=106_000, swaps=1120, buys=690, sells=430),
-                           NOW + 120)
+    later = screen.look(conn, gmgn_row(volume=106_000, swaps=1120, buys=690, sells=430),
+                        NOW + 120)
     screen.record(conn, later, screen.judge(later, s, screen.floor_from(s)))
 
     row = store.row(conn, "SELECT * FROM observations ORDER BY id DESC LIMIT 1")
@@ -273,10 +273,10 @@ def test_a_half_reset_counter_does_not_crash_the_share(conn):
     # One counter resetting while the other did not made buy_share divide None
     # by a float - which took the whole cycle down, twice.
     s = make_settings()
-    first = screen.observe(gmgn_row(buys=600, sells=400), NOW)
+    first = screen.look(conn, gmgn_row(buys=600, sells=400), NOW)
     screen.record(conn, first, screen.judge(first, s, screen.floor_from(s)))
     # buys went backwards, sells did not
-    later = screen.observe(gmgn_row(buys=10, sells=500), NOW + 60)
+    later = screen.look(conn, gmgn_row(buys=10, sells=500), NOW + 60)
     screen.record(conn, later, screen.judge(later, s, screen.floor_from(s)))
     row = store.row(conn, "SELECT buys_rate, sells_rate, buy_share FROM observations "
                           "ORDER BY id DESC LIMIT 1")
@@ -356,3 +356,58 @@ def test_zero_turns_each_new_gate_off(conn):
     obs = screen.observe(gmgn_row(), store.now())
     obs.update({"swaps_rate": 0.0, "buy_share": 1.0, "liquidity": 5_000_000})
     assert screen.judge(obs, s, screen.floor_from(s)).ok
+
+
+# --- the ordering that two dead gates came from ---------------------------
+
+def test_a_look_carries_the_rates_the_floor_reads(conn):
+    """`swaps_rate` and `buy_share` are the only fields that say what a token
+    is doing RIGHT NOW. They used to be attached inside record(), after the
+    verdict - so the two gates that read them saw None and passed everything,
+    while the database filled with the values that would have refused it."""
+    s = make_settings()
+    first = screen.look(conn, gmgn_row(swaps=1000, buys=600, sells=400), NOW)
+    assert "swaps_rate" not in first or first.get("swaps_rate") is None
+    screen.record(conn, first, screen.judge(first, s, screen.floor_from(s)))
+
+    later = screen.look(conn, gmgn_row(swaps=1120, buys=690, sells=430), NOW + 60)
+    assert later["swaps_rate"] == 120.0
+    assert later["buy_share"] == 0.75
+
+
+def test_the_activity_gate_actually_refuses_through_the_real_path(conn):
+    """The regression. Going the way the runner goes, not by hand-building an
+    observation that already has the field on it."""
+    s = make_settings(min_swaps_rate=50)
+    first = screen.look(conn, gmgn_row(swaps=1000), NOW)
+    screen.record(conn, first, screen.judge(first, s, screen.floor_from(s)))
+
+    # 10 more swaps in a minute: 10/min, well under the floor
+    later = screen.look(conn, gmgn_row(swaps=1010), NOW + 60)
+    assert screen.judge(later, s, screen.floor_from(s)).code == "quiet"
+
+
+def test_the_one_sided_gate_actually_refuses_through_the_real_path(conn):
+    s = make_settings(max_buy_share=0.85)
+    first = screen.look(conn, gmgn_row(buys=600, sells=400), NOW)
+    screen.record(conn, first, screen.judge(first, s, screen.floor_from(s)))
+
+    # 100 buys and 2 sells since: a one-sided tape
+    later = screen.look(conn, gmgn_row(buys=700, sells=402), NOW + 60)
+    assert screen.judge(later, s, screen.floor_from(s)).code == "one_sided"
+
+
+def test_the_verdict_stored_was_decided_on_the_rates_stored(conn):
+    """The invariant behind all of it: the row a later measurement reads must
+    be the row the filter actually saw. Anything else trains a filter on
+    numbers the filter was never shown."""
+    s = make_settings(min_swaps_rate=50)
+    screen.record(conn, screen.look(conn, gmgn_row(swaps=1000), NOW),
+                  guard.Verdict(True, "ok", code="ok"))
+    later = screen.look(conn, gmgn_row(swaps=1010), NOW + 60)
+    screen.record(conn, later, screen.judge(later, s, screen.floor_from(s)))
+
+    row = store.row(conn, "SELECT swaps_rate, verdict_code FROM observations "
+                          "ORDER BY id DESC LIMIT 1")
+    assert row["swaps_rate"] == 10.0
+    assert row["verdict_code"] == "quiet"

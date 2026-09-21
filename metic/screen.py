@@ -256,6 +256,25 @@ def rates(conn: sqlite3.Connection, observation: dict) -> dict:
     }
 
 
+def look(conn: sqlite3.Connection, item: dict, seen_at: int,
+         source: str = "trending") -> dict:
+    """One complete look at a token: what the screener said, plus what has
+    changed since the last look.
+
+    This exists so the order cannot be got wrong again. `rates` used to be
+    applied inside `record`, which runs AFTER the verdict - so a filter
+    reading `swaps_rate` or `buy_share` read `None` and passed everything,
+    while the database filled up with the very values that would have refused
+    it. Two gates shipped that way and neither fired once.
+
+    The rates are the only fields that say what a token is doing *right now*
+    rather than what it has done all day, which makes them the most valuable
+    fields on the row and the easiest to read a moment too late.
+    """
+    return {**observe(item, seen_at, source),
+            **rates(conn, observe(item, seen_at, source))}
+
+
 def record(conn: sqlite3.Connection, observation: dict,
            verdict: guard.Verdict) -> None:
     """Write the observation and update the token's standing.
@@ -264,8 +283,15 @@ def record(conn: sqlite3.Connection, observation: dict,
     "what did the bot think of this token at that moment" without anyone
     having to re-run the floor against old data and hope the settings have not
     changed since.
+
+    **The rates must already be on `observation`.** They used to be computed
+    here, which put them on the row AFTER the verdict had been decided - so
+    every filter reading `swaps_rate` or `buy_share` read `None` and passed
+    everything, while the database filled with the values that would have
+    refused it. `sweep` calls `rates` before `judge` now. Calling it here as
+    well would be harmless but would hide the ordering that matters.
     """
-    row = {**observation, **rates(conn, observation),
+    row = {**observation,
            "passed": 1 if verdict.ok else 0,
            "verdict": verdict.detail[:300], "verdict_code": verdict.code[:40]}
     store.insert(conn, "observations", row)
@@ -300,7 +326,7 @@ def sweep(conn: sqlite3.Connection, s: Any, interval: str = "1h") -> dict:
     refused_rows: list[dict] = []
     refused = 0
     for item in items:
-        observation = observe(item, at)
+        observation = look(conn, item, at)
         if not observation["token"]:
             continue
 
