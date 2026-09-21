@@ -229,6 +229,16 @@ CREATE TABLE IF NOT EXISTS pairs (
     seen_at INTEGER NOT NULL
 );
 
+-- Ticks are written only when the block advances, so the newest tick says
+-- when the token last TRADED - not when the feed last answered. Those are
+-- opposite problems with opposite answers, and telling them apart needs the
+-- second timestamp kept here: one row per token, overwritten.
+CREATE TABLE IF NOT EXISTS feed_seen (
+    token    TEXT PRIMARY KEY,
+    at       INTEGER NOT NULL,
+    block_id INTEGER
+);
+
 CREATE INDEX IF NOT EXISTS idx_ticks_token ON ticks(token, at DESC);
 CREATE INDEX IF NOT EXISTS idx_ticks_at ON ticks(at DESC);
 

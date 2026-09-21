@@ -215,11 +215,20 @@ FIELDS: tuple[Field, ...] = (
           "A hundred tokens priced every few seconds is millions of rows a "
           "day. A week is long enough for any moving average here and short "
           "enough that the file stays openable. 0 = keep everything.", "d", step=1),
-    Field("STALE_PRICE_SEC", "Execution", "float", 45.0, "Stale after",
-          "A price older than this is not trusted for a trailing stop. A price "
-          "that stopped moving because the market is quiet and one that "
-          "stopped because the feed broke are the same number, and only one of "
-          "them should close a position.", "s", step=5),
+    Field("STALE_PRICE_SEC", "Execution", "float", 45.0, "Not traded for",
+          "How long a token can go without a single trade before the "
+          "dashboard says so. This is NOT a broken feed - ticks are recorded "
+          "once per block, so an old tick means nothing has happened in that "
+          "token, and the price shown is the last one anyone really paid. "
+          "The feed's own health is measured separately and shown as 'feed "
+          "down' when it is actually the problem.", "s", step=5),
+    Field("MAX_QUIET_MIN", "Execution", "float", 30.0, "Give up after silence of",
+          "Close a position whose token has not traded for this long. A token "
+          "that stopped trading is a position with no exit: the trailing stop "
+          "cannot fire because firing needs a new price and none is coming. "
+          "One position sat 2h53m on a single block while the feed answered "
+          "instantly every time. It settles at the last price anyone actually "
+          "paid. 0 = hold forever.", "min", step=5),
     Field("SCREEN_LIMIT", "Execution", "int", 100, "Tokens per screen",
           "How many trending tokens to pull per call. 100 is the maximum and "
           "costs the same as 10.", step=1),

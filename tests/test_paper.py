@@ -432,3 +432,48 @@ def test_the_check_can_be_switched_off(conn, monkeypatch):
     depth_says(monkeypatch, False, "thin")
     paper.run_entries(conn, s, [observation()])
     assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 1
+
+
+# --- a token that stopped trading is a position with no exit -------------
+
+def test_a_token_that_stopped_trading_is_closed(conn, monkeypatch):
+    # CASH sat 2h53m on a single blockId while the feed answered instantly
+    # every time. The feed was fine; the token was over. A trailing stop
+    # cannot fire on it, because firing needs a new price and none is coming.
+    s = make_settings(trail_pct=5, fee_pct=0, max_quiet_min=30)
+    paper.run_entries(conn, s, [observation()])
+    # The offline fixture stubs prices.save, so the tick goes in by hand.
+    store.insert(conn, "ticks", {"token": TOKEN, "at": store.now() - 40 * 60,
+                                 "price": 1.0, "block_id": 1, "source": "test"})
+    done = paper.run_exits(conn, s)
+    assert done and "no trade in" in done[0]
+    assert store.row(conn, "SELECT closed_at FROM rungs")["closed_at"]
+
+
+def test_a_token_still_trading_is_left_alone(conn, monkeypatch):
+    s = make_settings(trail_pct=5, fee_pct=0, max_quiet_min=30)
+    paper.run_entries(conn, s, [observation()])
+    store.insert(conn, "ticks", {"token": TOKEN, "at": store.now(),
+                                 "price": 1.0, "block_id": 1, "source": "test"})
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT closed_at FROM rungs")["closed_at"] is None
+
+
+def test_silence_can_be_switched_off(conn, monkeypatch):
+    s = make_settings(trail_pct=5, fee_pct=0, max_quiet_min=0)
+    paper.run_entries(conn, s, [observation()])
+    store.insert(conn, "ticks", {"token": TOKEN, "at": store.now() - 10 * 3600,
+                                 "price": 1.0, "block_id": 1, "source": "test"})
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT closed_at FROM rungs")["closed_at"] is None
+
+
+def test_the_feed_answering_is_recorded_apart_from_the_ticks(conn, monkeypatch):
+    # Ticks are written once per block, so the newest tick says when the token
+    # last TRADED. Whether the feed is working is a different question and for
+    # a while the dashboard read one for the other.
+    from metic import prices
+    tick = prices.Tick(token=TOKEN, price=1.0, at=store.now(), block_id=7)
+    prices.note_seen(conn, [tick])
+    assert prices.feed_age(conn, TOKEN) >= 0
+    assert prices.feed_age(conn, "NEVER-SEEN") == -1
