@@ -34,17 +34,39 @@ must not be conflated.** Memetic is the fast market.
 - PR bodies carry no trailer
 - Python 3.11+, standard library only, `http.server`, no build step
 
+## The run was archived on 2026-09-21
+
+The floor changed materially, so the run ended rather than carrying on inside
+one database. A strategy changed halfway through a database averages two
+different bots and the averaging is invisible, because what changed is the
+settings and the settings are not on the rows.
+
+```
+data/archive/memetic-before-the-first-strategy-20260921-112518.db
+  80,358 observations   256,065 ticks   71,818 refusals
+   1,650 entries          214 ladders   integrity: ok
+```
+
+Nothing was deleted. It opens on its own and `train.py` and `replay.py` take a
+path, so every measurement in this vault stays reproducible against it. The
+settings the run ran under travel inside it.
+
+The live database kept only `pairs` (a pool-address cache) and had its
+**stored settings overrides cleared** — they were the old strategy's and would
+have silently vetoed every new default. See [[Archiving a run]].
+
 ## Numbers as of 2026-09-21
 
 | | |
 |---|---|
-| tests | **148 passing**, ~0.5s (if it takes longer, the suite is calling the network) |
-| pull requests | 22 merged |
-| observations recorded | ~49,000 |
-| ticks recorded | ~226,000 |
-| refusals recorded | ~42,000 |
-| realised | **−10.56 SOL on 270 staked (−3.91%)** |
-| win rate | 26% |
+| tests | **234 passing**, ~1.2s (if it takes longer, the suite is calling the network) |
+| pull requests | 30 merged |
+| observations, run 1 | 80,358 — archived |
+| ticks, run 1 | 256,065 — archived |
+| refusals, run 1 | 71,818 — archived |
+| realised, run 1 | **−10.56 SOL on 270 staked (−3.91%)** at the last full count |
+| win rate, run 1 | 26% |
+| run 2 | started 2026-09-21 11:25, first strategy that was measured before shipping |
 
 ## Modules
 
@@ -64,13 +86,45 @@ must not be conflated.** Memetic is the fast market.
 | `signals.py` | moving averages, volatility, slope |
 | `runner.py` | the cycle |
 | `web.py` | dashboard, no framework |
+| `train.py` | **entry** rules scored over recorded observations — `replay.py` for the other end of the trade. Walk-forward by the clock, leakage guard, bootstrap |
+| `watch.py` | prices refused tokens without trading them, so the training set stops being censored |
+| `archive.py` | `python -m metic.archive --label …` — back up the run, verify it, empty the live database |
+| `i18n.py` | the dashboard in Portuguese, tooltips included. English in `web.py` stays the source |
+
+## The strategy running now
+
+The first one in this project that was measured before it shipped, and whose
+unsupported parts ship switched off. See
+[[The entry filter, stacked and validated]].
+
+| | |
+|---|---|
+| liquidity | **$8k – $60k** (the ceiling is new, and is the half that took longest to believe) |
+| age | **0 – 2h** |
+| activity | **≥ 50 trades/min** from the screener, free, before the chain check |
+| buy share | **< 0.85** — the one-sided tape, in for the mechanism not for a lift |
+| market cap | **off** — not in the validated rule |
+| exit | **+20% target, −10% hard stop from the entry**, 5% trail still behind them |
+| control group | 20%, still running, and still buying a share of the one-sided tapes |
+| watchlist | 60 refused tokens priced for 30 min, never traded |
+
+Measured lift over the whole book: median 30-minute peak **+19.4% → +52.4%**,
+**+23.8pp out of sample** (95% CI [+14.5, +46.3]).
+
+**And the number the headline hides:** the same filter raises the collapse
+rate from 17% to 26%. It selects volatility, not safety. Run against a bad
+exit it loses faster — which is the entire argument of
+[[Where the money actually is]] and the reason the exit changed in the same
+breath.
 
 ## The open question right now
 
-Joedson asked to re-aim the entry filter at the measured profile
-([[What separates a token with potential]]) and run it against the control
-group. That is [[What we are going to try next]] item 1, agreed in principle,
-not yet built.
+Whether the +20% target is right. It ranks first on settled results and that
+ranking is contaminated in both directions, so it shipped to find out, with a
+control group running and a setting to turn it off. The first minutes of run 2
+also showed hard stops filling at −22.7% and −17.3% against a −10% level: the
+stop level no longer drifts, but **the fill still gaps**, and nothing in this
+change addressed that.
 
 ## Standing warnings
 
@@ -80,3 +134,10 @@ not yet built.
   reach 200–680s. Not yet addressed.
 - the browser extension times out on this machine; verify the dashboard by
   fetching the HTML and running `node --check`, plus the suite's render tests
+  — and `node --check` now runs **per language**, because a translation pass
+  is a quoting mistake waiting to happen
+- `swaps_rate` is `None` on the **first** look at a token, since a rate needs
+  two observations to measure between. The activity gate passes it rather
+  than refusing, so the gate does nothing on the first sweep after a reset
+  and starts working on the second. Refusing instead would refuse every token
+  exactly once, at the only moment it is young enough to be worth buying.

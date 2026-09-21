@@ -21,6 +21,7 @@ conflate them.**
 - [[The control group verdict]] — the floor is not separating anything
 - [[A one-sided tape is a manufactured move]] — a token that only goes up is being walked up
 - [[The entry filter, stacked and validated]] — +23.8pp out of sample, and what it hides
+- [[Archiving a run]] — where run 1 went, and what to check after a reset
 
 ## Decisions
 
@@ -28,6 +29,7 @@ conflate them.**
 - [[ADR 002 - The chain measures, the screener suggests]]
 - [[ADR 003 - Exit rules are replayed, never A-B tested live]]
 - [[ADR 004 - A share of refused tokens is traded on purpose]]
+- [[ADR 005 - A run ends when the floor changes]]
 
 ## Rules
 
