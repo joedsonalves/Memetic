@@ -22,9 +22,9 @@ import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
-from . import config, paper, prices, replay, screen, settings, signals, store, trail
+from . import config, paper, prices, replay, screen, settings, signals, store, trail, i18n
 from .errors import MeticError
 
 _lock = threading.Lock()
@@ -219,8 +219,9 @@ def noise_study(conn: sqlite3.Connection, s: Any, limit: int = 12) -> list[dict]
     return out
 
 
-def state(conn: sqlite3.Connection) -> dict:
+def state(conn: sqlite3.Connection, lang: str = "en") -> dict:
     s = settings.load(conn)
+    lang = i18n.normalise(lang)
     return {
         "money": money(conn, s),
         "entries": open_entries(conn, s),
@@ -243,8 +244,9 @@ def state(conn: sqlite3.Connection) -> dict:
             "abandoned": (store.row(conn, "SELECT COUNT(*) n FROM tokens WHERE abandoned != ''") or {}).get("n", 0),
         },
         "settings": s.as_dict(),
-        "fields": settings.describe(),
-        "groups": list(settings.GROUPS),
+        "lang": lang,
+        "fields": i18n.translate_fields(settings.describe(), lang),
+        "groups": i18n.translate_groups(settings.GROUPS, lang),
         "heartbeat": store.row(conn, "SELECT * FROM heartbeat WHERE id = 1") or {},
         "now": store.now(),
     }
@@ -346,6 +348,7 @@ PAGE = r"""<!doctype html>
     <span id="mode" class="pill paper">paper</span>
     <span id="beat" class="dim"></span>
     <span class="grow"></span>
+    <button class="ghost" onclick="toggleLang()">português</button>
     <button class="ghost" onclick="toggleTheme()">theme</button>
     <button class="ghost" onclick="load()">refresh</button>
   </header>
@@ -409,6 +412,20 @@ function toggleTheme() {
   document.documentElement.setAttribute("data-theme", dark ? "light" : "dark");
   try { localStorage.setItem("metic-theme", dark ? "light" : "dark"); } catch (e) {}
 }
+// The language is a display choice, not a money setting, so it lives in the
+// browser rather than in the settings table: two people can read the same bot
+// in two languages, and nothing about a trade changes.
+function toggleLang() {
+  const next = document.documentElement.lang === "pt" ? "en" : "pt";
+  try { localStorage.setItem("metic-lang", next); } catch (e) {}
+  location.search = next === "en" ? "" : "?lang=" + next;
+}
+try {
+  const want = localStorage.getItem("metic-lang");
+  const have = document.documentElement.lang;
+  if (want && want !== have) location.search = want === "en" ? "" : "?lang=" + want;
+} catch (e) {}
+
 try {
   const saved = localStorage.getItem("metic-theme");
   if (saved) document.documentElement.setAttribute("data-theme", saved);
@@ -814,7 +831,7 @@ async function closeEntry(id) {
 
 async function load() {
   try {
-    S = await (await fetch("/api/state")).json();
+    S = await (await fetch("/api/state?lang=" + document.documentElement.lang)).json();
     renderMoney(); renderStudy(); renderEntries(); renderLadders();
     renderTrail(); renderRules(); renderFloor(); renderNoise(); renderRefusals(); renderExits(); renderSettings();
   } catch (e) { toast("Could not reach the dashboard: " + e.message); }
@@ -845,13 +862,18 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(payload, default=str).encode("utf-8"),
                    "application/json; charset=utf-8")
 
+    def _lang(self) -> str:
+        return i18n.normalise(
+            parse_qs(urlparse(self.path).query).get("lang", [""])[0])
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
-            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            page = i18n.translate_page(PAGE, self._lang())
+            self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/api/state":
             with _lock:
-                self._json(state(self.server.conn))
+                self._json(state(self.server.conn, self._lang()))
         else:
             self._json({"error": "not found"}, 404)
 
