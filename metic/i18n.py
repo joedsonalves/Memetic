@@ -651,10 +651,21 @@ def translate_fields(fields: Iterable[dict], lang: str) -> list[dict]:
         found = FIELDS_PT.get(field.get("key", ""))
         if found:
             field["label"], field["help"] = found
+        # The group has to move with the field. The dashboard buckets fields
+        # by `group` and then walks the `groups` list to render them, so
+        # translating one and not the other leaves every heading pointing at
+        # nothing. `byGroup[group]` came back undefined and `.map` threw, and
+        # the page died after the first heading - "Capital", the one word that
+        # happens to be identical in both languages, which is exactly why it
+        # looked like a rendering glitch rather than a lookup failure.
+        field["group"] = GROUPS_PT.get(field.get("group", ""), field.get("group", ""))
     return fields
 
 
 def translate_groups(groups: Iterable[str], lang: str) -> list[str]:
+    """The headings. `translate_fields` must translate each field's own
+    `group` with the same table, or the two stop agreeing and the dashboard
+    indexes a bucket that is not there."""
     if normalise(lang) == DEFAULT:
         return list(groups)
     return [GROUPS_PT.get(g, g) for g in groups]
