@@ -45,8 +45,16 @@ SI    12:45  first contract  $145,530 liquidity  $1,838,066 cap    <- the real o
       12:48-16:38   twelve contracts, $5,567 to $50,572 each
 ```
 
-**The first contract is the one that ran.** The copies arrive to farm the
-attention it earned.
+**In the two large swarms the first contract is the one that ran**, and the
+copies arrive to farm the attention it earned.
+
+It is not universal, and the measurement says so: `python -m metic.study
+--what tickers` counts it, and across the 21 swarms in run 2 the first
+contract is deeper than the median copy in only **7 of them**. INURANUS, FOMO
+and COPPERINU all have swarms deeper than the contract they copied.
+
+The filter does not depend on it holding. It refuses on **order of arrival**,
+which is a fact about the ticker rather than a claim about liquidity.
 
 ## So blacklist the copy, not the name
 
@@ -87,6 +95,14 @@ not interesting — every token is re-observed once per sweep. The one case
 worth a name is a token that goes quiet and comes back, and that is a token
 resting, not a contract being relaunched. A contract's supply and mint
 authority are fixed once it exists; nobody can "raise it again".
+
+## Re-running this
+
+```
+python -m metic.study --db data/archive/<a run>.db --what tickers
+```
+
+See [[There is no treated database]].
 
 ## Related
 
