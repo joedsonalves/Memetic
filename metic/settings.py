@@ -128,6 +128,18 @@ FIELDS: tuple[Field, ...] = (
           "volume is the thing a day trader is trying to trade."),
 
     # --- execution --------------------------------------------------------
+    Field("CONTROL_PCT", "Floor", "float", 20.0, "Control group",
+          "Share of REFUSED tokens to trade anyway, on purpose, as a control. "
+          "Without it the floor cannot be judged: there is no trade on any "
+          "token it rejected, so 'was $20k of liquidity the right line' has no "
+          "evidence either way. These entries are tagged, so the study can "
+          "compare the two groups instead of assuming the filter helped. "
+          "0 = no control group, and no way to find out.", "%", step=5),
+    Field("CONTROL_SAFETY", "Floor", "bool", True, "Control still obeys safety",
+          "A control entry skips the *judgement* floors - liquidity, market "
+          "cap, age - but never the safety ones. Buying a known honeypot for "
+          "science is not science, it is a donation."),
+
     Field("MODE", "Execution", "choice", "manual", "Mode",
           "manual = trade anything that clears the floor. mimetic = copy the "
           "entries of a day trader found on-chain, with my own exits still "

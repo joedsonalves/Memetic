@@ -253,3 +253,19 @@ def test_a_counter_going_backwards_records_nothing_rather_than_a_negative(conn):
                           "ORDER BY id DESC LIMIT 1")
     assert row["volume_rate"] is None
     assert row["swaps_rate"] is None
+
+
+def test_a_half_reset_counter_does_not_crash_the_share(conn):
+    # One counter resetting while the other did not made buy_share divide None
+    # by a float - which took the whole cycle down, twice.
+    s = make_settings()
+    first = screen.observe(gmgn_row(buys=600, sells=400), NOW)
+    screen.record(conn, first, screen.judge(first, s, screen.floor_from(s)))
+    # buys went backwards, sells did not
+    later = screen.observe(gmgn_row(buys=10, sells=500), NOW + 60)
+    screen.record(conn, later, screen.judge(later, s, screen.floor_from(s)))
+    row = store.row(conn, "SELECT buys_rate, sells_rate, buy_share FROM observations "
+                          "ORDER BY id DESC LIMIT 1")
+    assert row["buys_rate"] is None
+    assert row["sells_rate"] is not None
+    assert row["buy_share"] is None     # meaningless, not merely smaller

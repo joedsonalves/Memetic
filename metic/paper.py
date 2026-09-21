@@ -25,6 +25,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+import hashlib
+
 from . import guard, ladder as ladder_mod, prices, screen, store, trail
 from .ladder import Ladder, Rung
 
@@ -80,7 +82,8 @@ def event(conn: sqlite3.Connection, ladder_id: int, kind: str,
 
 # --- opening ------------------------------------------------------------
 
-def ensure_ladder(conn: sqlite3.Connection, s: Any, observation: dict) -> dict | None:
+def ensure_ladder(conn: sqlite3.Connection, s: Any, observation: dict,
+                  control: str = "") -> dict | None:
     """The token's ladder for today, created if this is the first entry.
 
     One ladder per token per day, enforced by the schema rather than by
@@ -103,6 +106,7 @@ def ensure_ladder(conn: sqlite3.Connection, s: Any, observation: dict) -> dict |
         return None
 
     ladder_id = store.insert(conn, "ladders", {
+        "control": 1 if control else 0, "control_reason": control[:120],
         "token": token, "symbol": observation.get("symbol") or "",
         "day": store.today(), "opened_at": store.now(),
         "opening_stake": round(opening, 9), "next_stake": round(opening, 9),
@@ -297,6 +301,33 @@ def realized_today(conn: sqlite3.Connection) -> float:
     return (row or {}).get("total") or 0.0
 
 
+def pick_control(refused: list[dict], s: Any) -> list[dict]:
+    """Which refused tokens to trade anyway, as a control.
+
+    Chosen by a hash of the address rather than at random, so the same token
+    lands in the same group every time it is seen. A token that drifts between
+    groups from one sweep to the next would make the comparison meaningless
+    while looking perfectly reasonable.
+
+    Safety refusals are never eligible. A control group exists to test the
+    *judgement* floors - liquidity, market cap, age - and buying a known
+    honeypot for science is not science.
+    """
+    share = float(s.control_pct or 0)
+    if share <= 0:
+        return []
+    out = []
+    for observation in refused:
+        code = observation.get("_code", "")
+        if s.control_safety and screen.is_safety(code):
+            continue
+        # Stable across sweeps: the address decides, not the clock.
+        bucket = int(hashlib.sha1(observation["token"].encode()).hexdigest()[:8], 16) % 100
+        if bucket < share:
+            out.append({**observation, "_control": code or "refused"})
+    return out
+
+
 def run_entries(conn: sqlite3.Connection, s: Any,
                 candidates: list[dict]) -> list[str]:
     """Open what the floor allows, inside the day's limits."""
@@ -316,7 +347,8 @@ def run_entries(conn: sqlite3.Connection, s: Any,
                 and observation["token"] not in open_tokens):
             break
 
-        row = ensure_ladder(conn, s, observation)
+        row = ensure_ladder(conn, s, observation,
+                            control=observation.get("_control", ""))
         if not row:
             continue
         built = load_ladder(conn, row, s)

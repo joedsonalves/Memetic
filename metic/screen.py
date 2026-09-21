@@ -157,6 +157,19 @@ def judge(observation: dict, s: Any, floor: guard.Floor) -> guard.Verdict:
     return guard.Verdict(True, "ok", code="ok")
 
 
+#: Refusals that exist because a token cannot be traded safely, as opposed to
+#: because it does not look attractive. A control group may ignore the second
+#: kind; ignoring the first would be paying to learn something already known.
+SAFETY_CODES = frozenset({
+    "honeypot", "wash_trading", "rug_ratio", "rug_unknown", "abandoned",
+    "liquidity_drained", "liquidity_unknown",
+})
+
+
+def is_safety(code: str) -> bool:
+    return code in SAFETY_CODES
+
+
 def floor_from(s: Any) -> guard.Floor:
     return guard.Floor(
         min_liquidity_usd=float(s.min_liquidity_usd or 0),
@@ -202,14 +215,19 @@ def rates(conn: sqlite3.Connection, observation: dict) -> dict:
         return round(delta / minutes, 6) if delta >= 0 else None
 
     buys, sells = rate("buys"), rate("sells")
-    total = (buys or 0) + (sells or 0)
+    # Both or neither. If one counter reset and the other did not, the share
+    # between them is not a smaller number - it is a meaningless one, and the
+    # first version divided None by it.
+    share = None
+    if buys is not None and sells is not None and (buys + sells) > 0:
+        share = round(buys / (buys + sells), 4)
     return {
         "gap_sec": gap,
         "volume_rate": rate("volume"),
         "swaps_rate": rate("swaps"),
         "buys_rate": buys,
         "sells_rate": sells,
-        "buy_share": round(buys / total, 4) if total else None,
+        "buy_share": share,
     }
 
 
@@ -254,6 +272,7 @@ def sweep(conn: sqlite3.Connection, s: Any, interval: str = "1h") -> dict:
     at = store.now()
 
     passed: list[dict] = []
+    refused_rows: list[dict] = []
     refused = 0
     for item in items:
         observation = observe(item, at)
@@ -271,6 +290,7 @@ def sweep(conn: sqlite3.Connection, s: Any, interval: str = "1h") -> dict:
             passed.append(observation)
         else:
             refused += 1
+            refused_rows.append({**observation, "_code": verdict.code})
             store.refuse(conn, verdict.code or "refused",
                          detail=verdict.detail,
                          token=observation["token"],
@@ -280,7 +300,7 @@ def sweep(conn: sqlite3.Connection, s: Any, interval: str = "1h") -> dict:
                          age_min=observation["age_min"])
 
     return {"seen": len(items), "passed": len(passed), "refused": refused,
-            "tokens": passed}
+            "tokens": passed, "refused_tokens": refused_rows}
 
 
 def refusal_counts(conn: sqlite3.Connection, since: int = 0) -> list[dict]:

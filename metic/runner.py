@@ -74,8 +74,14 @@ def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
             for line in paper.run_guards(conn, s, observed):
                 log(f"  guard  {line}")
 
-            for line in paper.run_entries(conn, s, candidates):
+            # The control group: a share of what the floor refused, traded
+            # anyway and tagged, because a filter cannot be judged from the
+            # trades it allowed.
+            control = paper.pick_control(sweep.get("refused_tokens", []), s)
+            for line in paper.run_entries(conn, s, candidates + control):
                 log(f"  entry  {line}")
+            if control:
+                log(f"  control {len(control)} refused token(s) traded as a control")
 
         # 3. Housekeeping, rarely. The tick table grows by millions a day.
         if due("prune", 3600, now, force) and s.tick_keep_days:
