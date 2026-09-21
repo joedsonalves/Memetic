@@ -170,10 +170,17 @@ def test_a_running_ladder_survives_a_market_cap_slip(conn):
     assert paper.run_guards(conn, s, {TOKEN: observation(market_cap=1_000)}) == []
 
 
-def test_the_daily_loss_limit_stops_new_entries(conn):
-    s = make_settings(max_daily_loss_sol=0.5)
+def test_the_daily_loss_limit_stops_new_entries(conn, monkeypatch):
+    """The loss is counted from the entries themselves, not from the total
+    stored on the ladder. A money rule reading a denormalised column is a
+    money rule that can be wrong while the rows underneath it are right."""
+    s = make_settings(max_daily_loss_sol=0.5, trail_pct=0, take_profit_pct=0,
+                      stop_pct=0, bankroll_sol=100, stake_pct=1)
+    feed(monkeypatch, 1.0)
     paper.run_entries(conn, s, [observation()])
-    conn.execute("UPDATE ladders SET realized = -0.9")
+    rung = store.row(conn, "SELECT r.*, l.id lid FROM rungs r "
+                           "JOIN ladders l ON l.id = r.ladder_id")
+    paper.close_rung(conn, s, rung, 0.10, "by hand")      # -90% of the stake
     result = paper.run_entries(conn, s, [observation(token="OTHER")])
     assert result and "daily loss limit" in result[0]
     assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 1

@@ -169,3 +169,43 @@ def test_abandoning_leaves_an_open_rung_alone():
     assert ladder.open_rung is rung
     ladder.close_at(1.05)
     assert ladder.realized > 0
+
+
+# --- the fee is taken once ------------------------------------------------
+#
+# The dashboard showed "Realised today" of +4.68 SOL beside "Realised all" of
+# +3.42 on a book where every trade was from today, with the missing 1.26
+# sitting in the fees card. `result` is stored net; `realized_all` subtracted
+# the fee a second time. Nothing here had pinned which one it was.
+
+def test_close_stores_a_result_that_is_already_net():
+    ladder = Ladder(token="X", opening_stake=1.0)
+    ladder.open()
+    rung = ladder.close(returned=1.10, fees=0.04)
+    assert rung.result == pytest.approx(1.06)
+    assert rung.fees == pytest.approx(0.04)
+
+
+def test_pnl_does_not_take_the_fee_again():
+    """Subtracting `fees` here looks exactly like the right thing to do and
+    costs the fee twice."""
+    ladder = Ladder(token="X", opening_stake=1.0)
+    ladder.open()
+    rung = ladder.close(returned=1.10, fees=0.04)
+    assert rung.pnl == pytest.approx(0.06)
+
+
+def test_an_entry_that_did_not_cover_its_fee_is_not_a_win():
+    """It sold for more than the stake and still lost money."""
+    ladder = Ladder(token="X", opening_stake=1.0)
+    ladder.open()
+    rung = ladder.close(returned=1.02, fees=0.04)
+    assert rung.pnl < 0
+    assert not rung.won
+
+
+def test_the_ladder_total_is_the_sum_of_the_net_results():
+    ladder = Ladder(token="X", opening_stake=1.0)
+    ladder.open(); ladder.close(returned=1.10, fees=0.04)
+    assert ladder.realized == pytest.approx(0.06)
+    assert ladder.fees_paid == pytest.approx(0.04)
