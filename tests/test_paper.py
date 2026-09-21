@@ -647,3 +647,89 @@ def test_minutes_are_used_once_it_is_long(conn, monkeypatch):
     quiet_for(monkeypatch, 480)
     paper.run_exits(conn, s)
     assert "8min" in store.row(conn, "SELECT reason FROM rungs")["reason"]
+
+
+# --- what the token's own chart says -------------------------------------
+#
+# The moving averages found nothing worth entering ON. These are exclusions.
+
+def history(conn, token, points):
+    """points: [(seconds_ago, price), ...] oldest first."""
+    now = store.now()
+    for ago, price in points:
+        store.insert(conn, "ticks", {"token": token, "at": now - ago,
+                                     "price": price, "block_id": 10_000 - ago})
+
+
+def blowoff(conn, token=TOKEN):
+    """A vertical move: flat for four minutes, then straight up."""
+    pts = [(300 - i * 10, 1.0) for i in range(24)]
+    pts += [(60 - i * 5, 1.0 + i * 0.30) for i in range(12)]
+    history(conn, token, pts)
+
+
+def test_a_blow_off_is_refused(conn):
+    s = make_settings(blowoff_ratio=1.10, blowoff_slope_pct=8)
+    blowoff(conn)
+    ok, why = paper.shape_of(conn, s, TOKEN)
+    assert not ok
+    assert "blow-off" in why
+
+
+def test_a_steady_climb_is_not_a_blow_off(conn):
+    """A high ratio alone is a token that has simply risen. Both halves of
+    the test have to hold or this refuses every winner."""
+    s = make_settings(blowoff_ratio=1.10, blowoff_slope_pct=8)
+    history(conn, TOKEN, [(300 - i * 10, 1.0 + i * 0.004) for i in range(30)])
+    assert paper.shape_of(conn, s, TOKEN)[0]
+
+
+def test_no_history_passes(conn):
+    """A token's FIRST entry never has history. Refusing it would refuse
+    every ladder's opening rung - the same rule the depth check follows."""
+    s = make_settings(blowoff_ratio=1.10, blowoff_slope_pct=8)
+    ok, why = paper.shape_of(conn, s, TOKEN)
+    assert ok and "no history" in why
+    history(conn, TOKEN, [(20, 1.0), (10, 1.0)])
+    assert paper.shape_of(conn, s, TOKEN)[0]
+
+
+def test_zero_turns_each_exclusion_off(conn):
+    blowoff(conn)
+    assert paper.shape_of(conn, make_settings(blowoff_ratio=0, blowoff_slope_pct=8,
+                                              dead_zone_vol_pct=0), TOKEN)[0]
+    assert paper.shape_of(conn, make_settings(blowoff_ratio=1.10, blowoff_slope_pct=0,
+                                              dead_zone_vol_pct=0), TOKEN)[0]
+
+
+def test_the_dead_zone_ships_off(conn):
+    """It frees a slot rather than avoiding a loss, and there is no slot
+    limit yet."""
+    from metic.settings import BY_KEY
+    assert BY_KEY["DEAD_ZONE_VOL_PCT"].default == 0.0
+    s = make_settings(blowoff_ratio=0, blowoff_slope_pct=0, dead_zone_vol_pct=1.0)
+    history(conn, TOKEN, [(300 - i * 10, 1.0) for i in range(30)])
+    ok, why = paper.shape_of(conn, s, TOKEN)
+    assert not ok and "dead" in why
+
+
+def test_a_refused_shape_opens_nothing(conn, monkeypatch):
+    s = make_settings(blowoff_ratio=1.10, blowoff_slope_pct=8,
+                      bankroll_sol=100, stake_pct=1)
+    blowoff(conn)
+    feed(monkeypatch, 5.0)
+    paper.run_entries(conn, s, [observation(price=5.0)])
+    assert store.row(conn, "SELECT COUNT(*) n FROM rungs")["n"] == 0
+    assert store.row(conn, "SELECT reason FROM refusals")["reason"] == "bad_shape"
+
+
+def test_a_control_entry_ignores_the_shape(conn, monkeypatch):
+    """It skips every judgement floor. This exclusion above all needs a
+    control group, because the measurement behind it is small."""
+    s = make_settings(blowoff_ratio=1.10, blowoff_slope_pct=8,
+                      bankroll_sol=100, stake_pct=1)
+    blowoff(conn)
+    feed(monkeypatch, 5.0)
+    paper.run_entries(conn, s, [{**observation(price=5.0),
+                                 "_control": "liquidity_thin"}])
+    assert store.row(conn, "SELECT COUNT(*) n FROM rungs")["n"] == 1

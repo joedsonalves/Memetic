@@ -131,6 +131,29 @@ FIELDS: tuple[Field, ...] = (
           "+2.3% median peak below 0.45 against +45% in the 0.55-0.65 band, "
           "but that separation does NOT survive once the activity gate is in "
           "place, so this ships off. 0 = off.", "", step=0.05),
+    Field("BLOWOFF_RATIO", "Floor", "float", 1.10, "Blow-off: fast MA over slow MA",
+          "Refuse an entry when the 60s average sits this far above the 300s "
+          "average AND the trend below is steeper than the slope setting. "
+          "That combination is a blow-off top, and it is the clearest thing "
+          "the moving averages found: those moments reach +50% as often as "
+          "any other, and then END at -46.7% with half of them collapsing "
+          "below -50%. Same upside, ruinous downside. Needs price history, so "
+          "it only speaks on a token already being priced - which is most "
+          "entries, since a ladder takes several. 0 = off.", "x", step=0.01),
+    Field("BLOWOFF_SLOPE_PCT", "Floor", "float", 8.0, "Blow-off: slope",
+          "The second half of the blow-off test, in percent per minute over "
+          "the slow window. Both conditions have to hold: a high ratio alone "
+          "is a token that has simply risen, and a steep slope alone is a "
+          "token that is moving. Together they are a vertical move with "
+          "nothing under it. 0 = off.", "%/min", step=1),
+    Field("DEAD_ZONE_VOL_PCT", "Floor", "float", 0.0, "Dead zone: 1-min volatility under",
+          "Refuse an entry when the two averages are within 3% of each other "
+          "AND the last minute ranged less than this. Nothing is happening - "
+          "measured, those moments reach a median peak of 4.6% against 11.6% "
+          "for everything else, and collapse only 8% of the time. They are "
+          "harmless, not dangerous, which is why this ships OFF: it frees a "
+          "slot rather than avoiding a loss, and there is no slot limit yet. "
+          "Turn it on with a cap on open tokens. 0 = off.", "%", step=0.5),
     Field("MAX_SAME_TICKER", "Floor", "float", 1.0, "Other contracts on the same ticker",
           "Refuse a token whose ticker has already been seen on this many "
           "OTHER contracts inside the window below. MCAT wore seventeen "

@@ -27,7 +27,7 @@ from typing import Any
 
 import hashlib
 
-from . import depth, guard, ladder as ladder_mod, prices, screen, store, trail
+from . import depth, guard, ladder as ladder_mod, prices, screen, signals, store, trail
 from .errors import MeticError
 from .ladder import Ladder, Rung
 
@@ -449,6 +449,52 @@ def depth_of(conn: sqlite3.Connection, s: Any, token: str,
     return depth.verdict(measured, s)
 
 
+def shape_of(conn: sqlite3.Connection, s: Any, token: str) -> tuple[bool, str]:
+    """What the token's own price history says about entering right now.
+
+    The moving averages did not find a way in. Bucketed by every feature they
+    offer - the ratio between a fast and a slow mean, the slope, the distance
+    from the mean, the volatility - the picture is the same U shape around
+    "nothing is happening", and both tails raise the peak and the collapse
+    rate together. Weighted so that each token counts once rather than once
+    per overlapping decision point, the best combination lifted the median
+    peak by -0.3pp and failed its out-of-sample split.
+
+    What they do say, clearly, is what to avoid. A fast mean far above a slow
+    one *with* a steep slope under it is a blow-off top: those moments reach
+    +50% as often as any other and then end at -46.7%, with half of them
+    collapsing below -50%. Same upside, ruinous downside.
+
+    Absent history is not evidence. A token nobody has priced yet passes,
+    which is the same rule the depth check and the activity gate follow - and
+    it matters more here, because a token's first entry never has history and
+    refusing it would refuse every ladder's opening rung.
+    """
+    if not (s.blowoff_ratio and s.blowoff_slope_pct) and not s.dead_zone_vol_pct:
+        return True, ""
+    history = prices.history(conn, token, limit=400)
+    if len(history) < 12:
+        return True, "no history yet"
+    fast = signals.mean(history, 60)
+    slow = signals.mean(history, 300)
+    if not fast or not slow or slow <= 0:
+        return True, "not enough history"
+    ratio = fast / slow
+    slope = signals.slope_pct_per_min(history, 300) or 0.0
+
+    if s.blowoff_ratio and s.blowoff_slope_pct:
+        if ratio >= float(s.blowoff_ratio) and slope >= float(s.blowoff_slope_pct):
+            return False, (f"blow-off: 60s mean {ratio:.2f}x the 300s mean, "
+                           f"rising {slope:.1f}%/min")
+
+    if s.dead_zone_vol_pct:
+        vol = signals.volatility_pct(history, 60)
+        if vol is not None and 0.97 <= ratio < 1.03 and vol < float(s.dead_zone_vol_pct):
+            return False, (f"dead: the two means are {ratio:.3f} apart and the "
+                           f"last minute ranged {vol:.1f}%")
+    return True, ""
+
+
 def run_entries(conn: sqlite3.Connection, s: Any,
                 candidates: list[dict]) -> list[str]:
     """Open what the floor allows, inside the day's limits."""
@@ -484,6 +530,16 @@ def run_entries(conn: sqlite3.Connection, s: Any,
         # floors have already thinned the list, because this costs two calls
         # per token and the screener's rates cost none. A control entry skips
         # it along with every other judgement floor.
+        # What the token's own chart says. Only an exclusion - the moving
+        # averages found nothing worth entering ON, and plenty worth staying
+        # away from. Skipped for control entries like every judgement floor.
+        if not observation.get("_control"):
+            ok, why = shape_of(conn, s, observation["token"])
+            if not ok:
+                store.refuse(conn, "bad_shape", token=observation["token"],
+                             symbol=observation.get("symbol", ""), detail=why)
+                continue
+
         if s.depth_check and not observation.get("_control"):
             tick = priced.get(observation["token"])
             ok, why = depth_of(conn, s, observation["token"],
