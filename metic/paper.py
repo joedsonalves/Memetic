@@ -372,7 +372,8 @@ def pick_control(refused: list[dict], s: Any) -> list[dict]:
     return out
 
 
-def depth_of(conn: sqlite3.Connection, s: Any, token: str) -> tuple[bool, str]:
+def depth_of(conn: sqlite3.Connection, s: Any, token: str,
+             price: float = 0.0) -> tuple[bool, str]:
     """The chain check, wrapped so it can never stop a cycle.
 
     An unreachable node is not evidence about a token. What happens then is
@@ -381,19 +382,10 @@ def depth_of(conn: sqlite3.Connection, s: Any, token: str) -> tuple[bool, str]:
     """
     try:
         measured = depth.measure(conn, token, int(s.depth_window_sec or 10),
-                                 sol_price=sol_price_of(s))
+                                 token_price=price)
     except (MeticError, OSError):
         measured = None
     return depth.verdict(measured, s)
-
-
-def sol_price_of(s: Any) -> float:
-    """SOL in dollars, for turning a lamport delta into a trade size."""
-    try:
-        tick = prices.fetch_one("So11111111111111111111111111111111111111112")
-        return tick.price if tick else 0.0
-    except MeticError:
-        return 0.0
 
 
 def run_entries(conn: sqlite3.Connection, s: Any,
@@ -431,7 +423,9 @@ def run_entries(conn: sqlite3.Connection, s: Any,
         # per token and the screener's rates cost none. A control entry skips
         # it along with every other judgement floor.
         if s.depth_check and not observation.get("_control"):
-            ok, why = depth_of(conn, s, observation["token"])
+            tick = priced.get(observation["token"])
+            ok, why = depth_of(conn, s, observation["token"],
+                               price=tick.price if tick else 0.0)
             if not ok:
                 store.refuse(conn, "thin_trading", token=observation["token"],
                              symbol=observation.get("symbol") or "", detail=why)

@@ -144,6 +144,19 @@ FIELDS: tuple[Field, ...] = (
           "peak. Note that RAISING it hurts - 30 in 10 seconds dropped back "
           "to +30.7% and only 25% reached +50%, because it selects tokens "
           "already past their move. 0 = off.", "trades", step=5),
+    Field("MIN_MEDIAN_TRADE_USD", "Depth", "float", 20.0, "Typical trade at least",
+          "The MEDIAN size of the swaps in the window, read from the pool's "
+          "own token balance. A count alone cannot tell ten trades of fifty "
+          "cents from ten trades of a thousand dollars, and they are not the "
+          "same token. Measured on a real one: swaps ran $45 to $1,102 with "
+          "$0.58 trades sitting beside them. The median is used rather than "
+          "the average because one whale should not vouch for a dead book. "
+          "0 = off.", "$", step=5),
+    Field("MAX_TINY_SHARE_PCT", "Depth", "float", 60.0, "Most trades under $5",
+          "How much of the window may be made of swaps under $5 before the "
+          "activity is read as bot noise rather than trading. A token can "
+          "show a hundred trades in ten seconds and all of them be dust. "
+          "0 = off.", "%", step=10),
     Field("MIN_AVG_TRADE_USD", "Depth", "float", 0.0, "Smallest average trade",
           "The average size of the swaps in that window. The median trade in "
           "this database is $43.84, so this is a floor just above typical - "

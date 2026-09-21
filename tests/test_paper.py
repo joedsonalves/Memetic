@@ -43,11 +43,13 @@ def offline(monkeypatch):
     feed(monkeypatch, 1.0)
     # The depth check reads the chain, which is a second way out to the
     # network and one the price stub does not cover. Tests that want it say so.
-    monkeypatch.setattr(paper, "depth_of", lambda conn, s, token: (True, "stubbed"))
+    monkeypatch.setattr(paper, "depth_of",
+                        lambda conn, s, token, price=0.0: (True, "stubbed"))
 
 
 def depth_says(monkeypatch, ok, why="stubbed"):
-    monkeypatch.setattr(paper, "depth_of", lambda conn, s, token: (ok, why))
+    monkeypatch.setattr(paper, "depth_of",
+                        lambda conn, s, token, price=0.0: (ok, why))
 
 
 def feed(monkeypatch, price):

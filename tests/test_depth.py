@@ -1,4 +1,4 @@
-"""How busy a token is, and what that should mean for an entry."""
+"""How busy a token is, with whose money, and what that means for an entry."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ def make_settings(**overrides):
     return Settings(values)
 
 
-def measured(trades=20, window=10, avg=80.0):
+def measured(trades=20, window=10, avg=180.0, median=128.0, tiny=0.2, read=10):
     return depth.Depth(trades=trades, window_sec=window, avg_usd=avg,
-                       buys=12, sells=8, covered_sec=222)
+                       covered_sec=222, median_usd=median, tiny_share=tiny,
+                       read=read, buys=12, sells=8)
 
 
 def test_a_token_nobody_is_trading_is_refused():
@@ -25,61 +26,72 @@ def test_a_token_nobody_is_trading_is_refused():
     assert "2 trades" in why
 
 
-def test_a_busy_token_passes():
-    ok, _ = depth.verdict(measured(trades=25), make_settings())
+def test_a_busy_token_with_real_money_passes():
+    ok, why = depth.verdict(measured(trades=25), make_settings())
     assert ok
+    assert "typical" in why
 
 
-def test_a_high_average_trade_is_refused_not_rewarded():
-    # The counter-intuitive one, and the reason this ceiling exists: a high
-    # average means FEW LARGE trades - a token being moved rather than traded.
-    # Above a $300 average, not one token in the sample reached +50%.
-    # Switched on explicitly, because it ships off: the size measurement is
-    # not trustworthy yet even though the rule it would enforce is.
+def test_ten_trades_of_fifty_cents_is_not_a_token_worth_entering():
+    # Joedson's question, and the one a count cannot answer. On a token up
+    # 250% with $100k of liquidity, real swaps ran $45 to $1,102 - and $0.58
+    # trades sat beside them. Ten of each give the same count.
+    ok, why = depth.verdict(measured(trades=10, median=0.50, avg=0.60), make_settings())
+    assert not ok
+    assert "busy with nothing" in why
+
+
+def test_a_window_made_of_dust_is_bot_noise():
+    # A token can show a hundred trades in ten seconds and all of them be dust.
+    ok, why = depth.verdict(measured(trades=100, median=25.0, tiny=0.9),
+                            make_settings())
+    assert not ok
+    assert "bot noise" in why
+
+
+def test_the_median_is_used_so_one_whale_cannot_vouch_for_a_dead_book():
+    # Nine trades of a dollar and one of ten thousand average out to a
+    # thousand. The median says what is really going on.
+    ok, _ = depth.verdict(measured(trades=10, avg=1000.0, median=1.0, tiny=0.9),
+                          make_settings())
+    assert not ok
+
+
+def test_a_high_average_trade_is_refused_when_that_ceiling_is_on():
+    # A high average means FEW LARGE trades - a token being moved rather than
+    # traded. Above a $300 average, nothing in the sample reached +50%.
     s = make_settings(max_avg_trade_usd=300)
-    ok, why = depth.verdict(measured(avg=5_000), s)
+    ok, why = depth.verdict(measured(avg=5_000, median=4_000, tiny=0.0), s)
     assert not ok
     assert "above" in why
 
 
-def test_the_size_rules_ship_off():
-    # Not because they are wrong - the measurement behind them is. A rule that
-    # reads $0.42 on a token trading for real would refuse everything.
-    s = make_settings()
-    assert s.min_avg_trade_usd == 0
-    assert s.max_avg_trade_usd == 0
-    assert depth.verdict(measured(avg=0.42), s)[0]
-
-
-def test_a_saturated_window_is_a_floor_not_a_count():
-    # One call returns 100 swaps. When all of them land inside the window the
-    # token is busier than this can see, and "at least 100" is the honest
-    # reading - which is fine for an "at least N" test and wrong for a rate.
-    busy = depth.Depth(trades=100, window_sec=10, avg_usd=0, buys=0, sells=0,
-                       covered_sec=0, saturated=True)
-    assert busy.saturated
-    assert depth.verdict(busy, make_settings())[0]
-
-
-def test_a_trade_size_of_three_thousand_would_refuse_almost_everything():
+def test_a_median_of_three_thousand_would_refuse_almost_everything():
     # The median trade in this database is $43.84 and only 0.1% of
-    # observations average $3,000 or more, so a floor there is a floor above
-    # the whole market. Kept as a test because the number looked reasonable.
-    s = make_settings(min_avg_trade_usd=3000, max_avg_trade_usd=0)
-    assert not depth.verdict(measured(avg=43.84), s)[0]
-    assert not depth.verdict(measured(avg=157.40), s)[0]     # the 90th percentile
-    assert not depth.verdict(measured(avg=959.74), s)[0]     # the 99th
+    # observations average $3,000 or more. Kept as a test because the number
+    # looked reasonable when it was proposed.
+    s = make_settings(min_median_trade_usd=3000, max_tiny_share_pct=0)
+    assert not depth.verdict(measured(median=43.84), s)[0]
+    assert not depth.verdict(measured(median=157.40), s)[0]   # 90th percentile
+    assert not depth.verdict(measured(median=959.74), s)[0]   # 99th
 
 
 def test_each_threshold_is_off_at_zero():
-    s = make_settings(min_trades_in_window=0, min_avg_trade_usd=0,
-                      max_avg_trade_usd=0)
-    assert depth.verdict(measured(trades=1, avg=99_999), s)[0]
+    s = make_settings(min_trades_in_window=0, min_median_trade_usd=0,
+                      max_tiny_share_pct=0, max_avg_trade_usd=0)
+    assert depth.verdict(measured(trades=1, median=0.01, tiny=1.0), s)[0]
+
+
+def test_sizes_that_could_not_be_read_are_not_evidence():
+    # The public node throttles batched getTransaction - 5 of 20 came back
+    # with 429s. A window nobody could size is not a bad token.
+    ok, why = depth.verdict(measured(read=0, median=0, tiny=0), make_settings())
+    assert ok
+    assert "unread" in why
+    assert not depth.verdict(measured(read=0), make_settings(depth_required=True))[0]
 
 
 def test_an_unreadable_chain_does_not_decide_by_itself():
-    # A node that did not answer is not evidence about a token. Which way that
-    # falls is a setting, made explicitly.
     assert depth.verdict(None, make_settings(depth_required=False))[0]
     assert not depth.verdict(None, make_settings(depth_required=True))[0]
 
@@ -89,8 +101,8 @@ def test_the_window_is_reported_as_a_rate():
     assert measured(trades=30, window=60).per_10s == 5
 
 
-def test_size_needs_a_sol_price_to_mean_anything():
-    # A lamport delta is not a dollar until something says what SOL is worth,
-    # and guessing would be worse than declining to measure.
-    assert depth.trade_sizes(["sig"], sol_price=0) == (0.0, 0, 0)
-    assert depth.trade_sizes([], sol_price=200) == (0.0, 0, 0)
+def test_sizing_needs_a_price_to_mean_anything():
+    # A token delta is not a dollar until something says what the token is
+    # worth, and guessing would be worse than declining to measure.
+    assert depth.trade_sizes(["sig"], "MINT", token_price=0) == ([], 0, 0)
+    assert depth.trade_sizes([], "MINT", token_price=200) == ([], 0, 0)
