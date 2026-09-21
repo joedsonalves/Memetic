@@ -257,6 +257,7 @@ CREATE TABLE IF NOT EXISTS heartbeat (
 MIGRATIONS = (
     ("ladders", "control", "INTEGER NOT NULL DEFAULT 0"),
     ("ladders", "control_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("rungs", "suspect_price", "REAL NOT NULL DEFAULT 0"),
     ("rungs", "stop_price", "REAL NOT NULL DEFAULT 0"),
     ("rungs", "gap_pct", "REAL NOT NULL DEFAULT 0"),
     ("observations", "verdict_code", "TEXT NOT NULL DEFAULT ''"),
