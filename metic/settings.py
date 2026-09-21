@@ -128,6 +128,44 @@ FIELDS: tuple[Field, ...] = (
           "volume is the thing a day trader is trying to trade."),
 
     # --- execution --------------------------------------------------------
+    Field("DEPTH_CHECK", "Depth", "bool", True, "Check how busy the token is",
+          "Before entering, read the token's recent swaps straight from the "
+          "chain instead of inferring a rate from the screener's running "
+          "totals. Two calls, about a second. Measured over 696 entries by "
+          "the peak the token reached in the 30 minutes after entry: no "
+          "filter gave a median peak of +21.2%, and requiring 10 trades in 10 "
+          "seconds gave +34.4%."),
+    Field("DEPTH_WINDOW_SEC", "Depth", "int", 10, "Trade window",
+          "How far back to count trades. Short enough to describe the token "
+          "right now rather than an hour ago.", "s", step=5),
+    Field("MIN_TRADES_IN_WINDOW", "Depth", "int", 10, "Trades in the window",
+          "How many swaps must have happened in that window. This is the "
+          "filter that works: 10 in 10 seconds nearly doubled the median "
+          "peak. Note that RAISING it hurts - 30 in 10 seconds dropped back "
+          "to +30.7% and only 25% reached +50%, because it selects tokens "
+          "already past their move. 0 = off.", "trades", step=5),
+    Field("MIN_AVG_TRADE_USD", "Depth", "float", 0.0, "Smallest average trade",
+          "The average size of the swaps in that window. The median trade in "
+          "this database is $43.84, so this is a floor just above typical - "
+          "combined with the trade count it gave the best measured group: a "
+          "+42.1% median peak and 41% reaching +50%. OFF BY DEFAULT until the "
+          "size measurement is trustworthy - see the ceiling below. 0 = off.",
+          "$", step=25),
+    Field("MAX_AVG_TRADE_USD", "Depth", "float", 0.0, "Largest average trade",
+          "A high average means FEW LARGE trades, which is a token being "
+          "moved rather than traded. Measured: above a $100 average the "
+          "median peak fell to +11.8%, and above $300 not one token reached "
+          "+50%. This ceiling matters more than the floor. OFF BY DEFAULT: "
+          "the size measurement is not trustworthy yet - read live it returned "
+          "$0.42 and $0.00 per trade on tokens that plainly trade for more, "
+          "because a pool account carries transactions that are not swaps. "
+          "The trade count does not depend on it. 0 = off.",
+          "$", step=50),
+    Field("DEPTH_REQUIRED", "Depth", "bool", False, "Refuse when unreadable",
+          "What to do when the chain cannot be read - no pool found, or the "
+          "node did not answer. Off means enter anyway on the other rules; "
+          "on means a token nobody can measure is a token nobody should buy."),
+
     Field("CONTROL_PCT", "Floor", "float", 20.0, "Control group",
           "Share of REFUSED tokens to trade anyway, on purpose, as a control. "
           "Without it the floor cannot be judged: there is no trade on any "

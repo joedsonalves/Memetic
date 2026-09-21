@@ -41,6 +41,13 @@ def offline(monkeypatch):
     rules.
     """
     feed(monkeypatch, 1.0)
+    # The depth check reads the chain, which is a second way out to the
+    # network and one the price stub does not cover. Tests that want it say so.
+    monkeypatch.setattr(paper, "depth_of", lambda conn, s, token: (True, "stubbed"))
+
+
+def depth_says(monkeypatch, ok, why="stubbed"):
+    monkeypatch.setattr(paper, "depth_of", lambda conn, s, token: (ok, why))
 
 
 def feed(monkeypatch, price):
@@ -386,3 +393,40 @@ def test_the_confirming_tick_must_actually_agree():
     assert paper.confirmed(1.0, 15.8, 0) is False        # first sighting
     assert paper.confirmed(1.0, 15.8, 15.0) is True      # agrees
     assert paper.confirmed(1.0, 15.8, 0.05) is False     # disagrees
+
+
+# --- how busy the token is, read from the chain --------------------------
+
+def test_a_thinly_traded_token_is_refused(conn, monkeypatch):
+    # A token that trades twice a minute fills an entry and then holds it
+    # hostage. Measured over 696 entries: requiring 10 trades in 10 seconds
+    # took the median 30-minute peak from +21.2% to +34.4%.
+    s = make_settings()
+    depth_says(monkeypatch, False, "only 2 trades in 10s, needs 10")
+    paper.run_entries(conn, s, [observation()])
+    assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 0
+    refusal = store.row(conn, "SELECT reason, detail FROM refusals ORDER BY id DESC")
+    assert refusal["reason"] == "thin_trading"
+
+
+def test_a_busy_token_is_allowed(conn, monkeypatch):
+    s = make_settings()
+    depth_says(monkeypatch, True)
+    paper.run_entries(conn, s, [observation()])
+    assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 1
+
+
+def test_the_control_group_skips_the_depth_check(conn, monkeypatch):
+    # The control exists to test the judgement floors by ignoring them. A
+    # control entry that obeyed one of them would not be a control.
+    s = make_settings()
+    depth_says(monkeypatch, False, "thin")
+    paper.run_entries(conn, s, [{**observation(), "_control": "liquidity_thin"}])
+    assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 1
+
+
+def test_the_check_can_be_switched_off(conn, monkeypatch):
+    s = make_settings(depth_check=False)
+    depth_says(monkeypatch, False, "thin")
+    paper.run_entries(conn, s, [observation()])
+    assert store.row(conn, "SELECT COUNT(*) n FROM ladders")["n"] == 1

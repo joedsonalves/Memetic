@@ -27,7 +27,7 @@ from typing import Any
 
 import hashlib
 
-from . import guard, ladder as ladder_mod, prices, screen, store, trail
+from . import depth, guard, ladder as ladder_mod, prices, screen, store, trail
 from .errors import MeticError
 from .ladder import Ladder, Rung
 
@@ -372,6 +372,30 @@ def pick_control(refused: list[dict], s: Any) -> list[dict]:
     return out
 
 
+def depth_of(conn: sqlite3.Connection, s: Any, token: str) -> tuple[bool, str]:
+    """The chain check, wrapped so it can never stop a cycle.
+
+    An unreachable node is not evidence about a token. What happens then is
+    `DEPTH_REQUIRED`'s decision, made explicitly, rather than an exception
+    deciding it by accident.
+    """
+    try:
+        measured = depth.measure(conn, token, int(s.depth_window_sec or 10),
+                                 sol_price=sol_price_of(s))
+    except (MeticError, OSError):
+        measured = None
+    return depth.verdict(measured, s)
+
+
+def sol_price_of(s: Any) -> float:
+    """SOL in dollars, for turning a lamport delta into a trade size."""
+    try:
+        tick = prices.fetch_one("So11111111111111111111111111111111111111112")
+        return tick.price if tick else 0.0
+    except MeticError:
+        return 0.0
+
+
 def run_entries(conn: sqlite3.Connection, s: Any,
                 candidates: list[dict]) -> list[str]:
     """Open what the floor allows, inside the day's limits."""
@@ -401,6 +425,17 @@ def run_entries(conn: sqlite3.Connection, s: Any,
         if (s.max_open_tokens and len(open_tokens) >= int(s.max_open_tokens)
                 and observation["token"] not in open_tokens):
             break
+
+        # How busy is it *right now*? Read from the chain, after the cheap
+        # floors have already thinned the list, because this costs two calls
+        # per token and the screener's rates cost none. A control entry skips
+        # it along with every other judgement floor.
+        if s.depth_check and not observation.get("_control"):
+            ok, why = depth_of(conn, s, observation["token"])
+            if not ok:
+                store.refuse(conn, "thin_trading", token=observation["token"],
+                             symbol=observation.get("symbol") or "", detail=why)
+                continue
 
         row = ensure_ladder(conn, s, observation,
                             control=observation.get("_control", ""))
