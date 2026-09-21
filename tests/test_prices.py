@@ -50,3 +50,12 @@ def test_two_tokens_do_not_dedupe_each_other(conn):
     prices.save(conn, [tick(0, 10.0, 100)])
     same_block = prices.Tick(token=other, price=200.0, at=0, block_id=100)
     assert prices.save(conn, [same_block]) == 1
+
+
+def test_a_block_that_arrives_late_is_not_a_new_observation(conn):
+    # Seen live: 449001408, then 449001403 two seconds later. Blocks only move
+    # forward, so the lower one is a staler read of a moment already recorded.
+    prices.save(conn, [tick(0, 10.0, 449001403)])
+    prices.save(conn, [tick(3, 11.0, 449001408)])
+    assert prices.save(conn, [tick(6, 10.0, 449001403)]) == 0
+    assert [r["price"] for r in prices.history(conn, TOKEN)] == [10.0, 11.0]
