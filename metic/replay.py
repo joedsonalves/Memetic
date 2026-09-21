@@ -42,6 +42,19 @@ Path = Sequence[dict]          # ticks, oldest first
 #: rather than the market.
 EPS = 1e-9
 
+#: A block that moves a price by more than this **and is contradicted by the
+#: next block** is a bad route quote, not a price. Real moves persist: a rug
+#: stays down, a runner stays up. Only a round trip is impossible.
+SPIKE_RATIO = 3.0
+
+#: How close an excursion must come back to where it started to count as
+#: having retraced rather than having moved.
+NEIGHBOUR_TOLERANCE = 2.0
+
+#: A move that retraces within this long was never a price anyone could trade
+#: at. Beyond it, it was a real level that really held, however briefly.
+SPIKE_MAX_SEC = 60
+
 
 def _at_least(price: float, threshold: float) -> bool:
     return price >= threshold * (1 - EPS)
@@ -138,6 +151,74 @@ DEFAULT_RULES: dict[str, Callable[[float, Path], Outcome]] = {
 }
 
 
+# --- making a path out of ticks -----------------------------------------
+
+def collapse(ticks: list[dict]) -> list[dict]:
+    """One tick per block.
+
+    The feed advances every few seconds and the bot polls faster than that, so
+    the raw table holds the same observation two or three times over. Those
+    copies cannot change what an exit rule does - a price already seen triggers
+    nothing new - but they distort every count built on top: ticks held, how
+    long a level lasted, how much of the record a single quote occupies.
+    """
+    out: list[dict] = []
+    for tick in ticks:
+        block = tick.get("block_id")
+        if out and block is not None and out[-1].get("block_id") == block:
+            continue
+        out.append(tick)
+    return out
+
+
+def despike(ticks: list[dict]) -> list[dict]:
+    """Drop excursions that fully retrace within seconds.
+
+    One token in this database, ticker SCAM, printed 3.486e-05 for two minutes,
+    then 5.498e-04 - **15.8x** - for about nine seconds, then 3.534e-05 again.
+    Entries replayed against it booked +1569%, +1516% and +1477%, and those
+    three numbers were the entire 566,639x the rule table was reporting.
+
+    Nobody could have sold into that print. There was no bid at 5.5e-04; it was
+    a route quote through a pool that could not have filled a dollar. A rule
+    scored against it is scored against money that does not exist.
+
+    The test is **duration, not size**. A memecoin really can do 15x - that is
+    the whole reason for trading them - but a real 15x does not return to its
+    starting price a few seconds later. So an excursion is removed only when it
+    comes back to where it started, within `SPIKE_MAX_SEC`. A rug stays down, a
+    runner stays up, and neither is touched however violent it was.
+
+    An excursion still in progress at the end of a path has nothing after it to
+    retrace into, so it is kept: unprovable rather than innocent. `score`
+    reports what the single largest entry contributed for exactly that reason.
+    """
+    if len(ticks) < 3:
+        return ticks
+    keep = [True] * len(ticks)
+    i = 1
+    while i < len(ticks) - 1:
+        base, price = ticks[i - 1]["price"], ticks[i]["price"]
+        if base <= 0 or price <= 0 or max(price / base, base / price) < SPIKE_RATIO:
+            i += 1
+            continue
+        # An excursion started. Does it come back, and how fast?
+        for j in range(i + 1, len(ticks)):
+            later = ticks[j]["price"]
+            if later <= 0:
+                continue
+            if max(later / base, base / later) <= NEIGHBOUR_TOLERANCE:
+                if ticks[j]["at"] - ticks[i]["at"] <= SPIKE_MAX_SEC:
+                    for k in range(i, j):
+                        keep[k] = False
+                i = j
+                break
+        else:
+            break       # never came back: a real move, and the path ends in it
+        i += 1
+    return [t for t, ok in zip(ticks, keep) if ok]
+
+
 # --- replaying the entries that really happened -------------------------
 
 def paths(conn: sqlite3.Connection, min_ticks: int = 6) -> list[dict]:
@@ -154,9 +235,10 @@ def paths(conn: sqlite3.Connection, min_ticks: int = 6) -> list[dict]:
             "       l.symbol FROM rungs r JOIN ladders l ON l.id = r.ladder_id "
             "WHERE r.entry_price > 0 ORDER BY r.opened_at"):
         until = row["closed_at"] or store.now()
-        ticks = [t for t in prices.history(conn, row["token"],
-                                           since=row["opened_at"], limit=3000)
-                 if t["at"] <= until]
+        ticks = despike(collapse(
+            [t for t in prices.history(conn, row["token"],
+                                       since=row["opened_at"], limit=3000)
+             if t["at"] <= until]))
         if len(ticks) < min_ticks:
             continue        # too short to prove anything about a rule
         out.append({**row, "path": ticks})
@@ -184,10 +266,24 @@ def score(conn: sqlite3.Connection, rules: dict | None = None,
         for m in multiples:
             compounded *= m
         wins = sum(1 for m in multiples if m > 1)
+
+        # Which single entry decided this, and what is left without it. A
+        # compounded product is a multiplication, so one entry can carry all of
+        # it while looking like a row among sixty. That was not a hypothetical
+        # here: three entries in one token were the whole figure, and the table
+        # gave no way to see it.
+        top = max(range(len(multiples)), key=lambda i: abs(multiples[i] - 1))
+        without_top = compounded / multiples[top] if multiples[top] else compounded
+        token_of_top = entries[top]["symbol"] or entries[top]["token"][:8]
+
         results.append({
             "rule": name,
             "entries": len(outcomes),
             "compounded": compounded,
+            "without_top": without_top,
+            "top_symbol": token_of_top,
+            "top_pct": (multiples[top] - 1) * 100,
+            "resolved": sum(1 for o in outcomes if o.reason != "still open"),
             "mean_pct": (sum(multiples) / len(multiples) - 1) * 100,
             "median_pct": (sorted(multiples)[len(multiples) // 2] - 1) * 100,
             "best_pct": (max(multiples) - 1) * 100,

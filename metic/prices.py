@@ -146,9 +146,34 @@ def fetch_one(mint: str) -> Tick | None:
 # --- the tick store ------------------------------------------------------
 
 def save(conn: sqlite3.Connection, ticks: Iterable[Tick]) -> int:
-    """Write ticks. This table is the chart every later strategy reads."""
+    """Write ticks, once per block. This table is the chart every later
+    strategy reads, so what it counts has to mean something.
+
+    Polling every 3s against a feed that advances every ~9s produced three rows
+    per real observation: measured over one hour on the busiest token, 1,090 of
+    1,580 consecutive ticks carried the **same `blockId`** - nothing new had
+    happened, we just asked again. Worse, when the block *did* advance the price
+    had moved in 489 of 490 cases. So an unchanged price almost never means a
+    quiet market; it means a re-read of a number already recorded.
+
+    Writing those copies made every statistic over this table wrong in the same
+    direction. "79% of ticks are frozen" described our polling loop, not the
+    market. A 15.8x bad quote that lasted one block looked like a 15.8x level
+    that held for three. Moving averages over it would be weighted by how fast
+    we poll rather than by time.
+
+    So a tick whose block the token has already been written at is dropped. The
+    price is unchanged by definition - no information is lost, only its
+    duplicates. Ticks with no block id (DexScreener) always write; there is no
+    block to compare and their cadence is our own.
+    """
     written = 0
     for tick in ticks:
+        if tick.block_id is not None:
+            last = store.row(conn, "SELECT block_id FROM ticks WHERE token = ? "
+                                   "ORDER BY at DESC, id DESC LIMIT 1", (tick.token,))
+            if last and last["block_id"] == tick.block_id:
+                continue
         store.insert(conn, "ticks", {
             "token": tick.token, "at": tick.at, "price": tick.price,
             "liquidity": tick.liquidity, "block_id": tick.block_id,
@@ -163,7 +188,7 @@ def history(conn: sqlite3.Connection, token: str, since: int = 0,
     """A token's ticks, oldest first - the shape a moving average wants."""
     rows = store.rows(
         conn,
-        "SELECT at, price, liquidity FROM ticks WHERE token = ? AND at >= ? "
+        "SELECT at, price, liquidity, block_id FROM ticks WHERE token = ? AND at >= ? "
         "ORDER BY at DESC LIMIT ?", (token, since, limit))
     return list(reversed(rows))
 

@@ -553,17 +553,32 @@ function renderRules() {
   const cols = rows.map(r => r.rule);
   const per = S.rule_rows || [];
   $("rules").innerHTML = '<div class="scroll"><table><thead><tr>'
-    + ["Rule", "Compounded", "Median", "Best", "Worst", "Win rate", "Still open"]
-        .map(h => "<th>" + h + "</th>").join("")
+    + [["Rule", ""], ["Compounded", "Every entry's result multiplied together, "
+        + "because a ladder compounds - these entries fund each other rather "
+        + "than being averaged."],
+       ["Without its best", "The same figure with the single entry that "
+        + "contributed most removed. If the two columns are far apart, the rule "
+        + "was not measured on sixty entries - it was measured on one. This "
+        + "column exists because a 15.8x quote that lasted nine seconds once "
+        + "made a losing rule read 566,639x."],
+       ["Median", ""], ["Best", ""], ["Worst", ""],
+       ["Win rate", "Counted over every entry, marking the unresolved ones to "
+        + "the last price seen."],
+       ["Fired", "How many entries this rule actually closed. The rest are "
+        + "still open and scored where they stand, so a rule that rarely fires "
+        + "is largely reporting unrealised paper."]]
+        .map(([h, tip]) => "<th>" + h + (tip ? hint(tip) : "") + "</th>").join("")
     + "</tr></thead><tbody>" + rows.map(r => "<tr>"
       + "<td>" + esc(r.rule) + "</td>"
       + '<td class="' + (r.compounded > 1 ? "up" : "down") + '"><b>'
         + r.compounded.toFixed(3) + "x</b></td>"
+      + '<td class="' + (r.without_top > 1 ? "up" : "down") + '">'
+        + r.without_top.toFixed(3) + 'x <span class="dim">' + esc(r.top_symbol) + "</span></td>"
       + '<td class="' + sign(r.median_pct) + '">' + pct(r.median_pct) + "</td>"
       + '<td class="up">' + pct(r.best_pct) + "</td>"
       + '<td class="down">' + pct(r.worst_pct) + "</td>"
       + '<td class="dim">' + r.win_rate.toFixed(0) + "%</td>"
-      + '<td class="dim">' + r.still_open + "</td>"
+      + '<td class="dim">' + r.resolved + " / " + r.entries + "</td>"
       + "</tr>").join("") + "</tbody></table></div>"
     + (per.length
        ? '<div class="k dim" style="margin:12px 0 8px">Entry by entry, where a total hides the story'

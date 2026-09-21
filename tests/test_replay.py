@@ -79,3 +79,91 @@ def test_a_price_exactly_on_the_threshold_triggers():
     assert replay.take_profit(10, 5)(100, path(100, 110)).multiple == pytest.approx(1.10)
     assert replay.trailing(5)(100, path(100, 95)).multiple == pytest.approx(0.95)
     assert replay.armed_trail(10, 5)(100, path(100, 110, 104.5)).multiple == pytest.approx(1.045)
+
+
+# --- cleaning the path before any rule reads it -------------------------
+
+def timed(*pairs):
+    """(seconds, price) - duration matters to despiking, unlike `path`."""
+    return [{"at": at, "price": p, "block_id": at} for at, p in pairs]
+
+
+def test_one_tick_per_block():
+    # The bot polls faster than the feed advances, so the raw table holds the
+    # same observation two or three times. Copies cannot change what a rule
+    # does, but they distort every count built on top.
+    raw = [{"at": 0, "price": 10, "block_id": 1},
+           {"at": 3, "price": 10, "block_id": 1},
+           {"at": 6, "price": 10, "block_id": 1},
+           {"at": 9, "price": 11, "block_id": 2}]
+    assert [t["price"] for t in replay.collapse(raw)] == [10, 11]
+
+
+def test_a_tick_with_no_block_always_counts():
+    # DexScreener carries no block id; its cadence is our own, not the chain's.
+    raw = [{"at": 0, "price": 10, "block_id": None},
+           {"at": 3, "price": 10, "block_id": None}]
+    assert len(replay.collapse(raw)) == 2
+
+
+def test_a_quote_that_retraces_in_seconds_is_not_a_price():
+    # SCAM printed 3.486e-05, then 5.498e-04 for nine seconds, then 3.534e-05.
+    # Three entries booked +1569%, +1516% and +1477% against it, and those were
+    # the entire 566,639x the table reported. There was no bid up there.
+    spiked = timed((0, 3.486e-05), (3, 5.498e-04), (6, 5.498e-04),
+                   (9, 5.498e-04), (12, 3.534e-05))
+    cleaned = replay.despike(spiked)
+    assert [t["price"] for t in cleaned] == [3.486e-05, 3.534e-05]
+    assert replay.take_profit(10, 5)(3.486e-05, cleaned).reason == "still open"
+
+
+def test_a_real_move_survives_however_violent():
+    # The whole point of these tokens is that a 15x can be real. The test is
+    # duration, not size: a runner that stays up is never touched.
+    ran = timed((0, 100), (3, 1500), (300, 1400), (600, 1600))
+    assert replay.despike(ran) == ran
+
+
+def test_a_rug_survives_too():
+    # A collapse that stays collapsed is the most important path in the set.
+    rugged = timed((0, 100), (3, 1), (300, 0.9), (600, 1.1))
+    assert replay.despike(rugged) == rugged
+
+
+def test_an_unfinished_excursion_is_kept():
+    # Nothing follows it to prove the retrace, so it stands - and `score`
+    # reports what the largest single entry contributed, which is how it shows.
+    climbing = timed((0, 100), (3, 1500))
+    assert replay.despike(climbing) == climbing
+
+
+def test_the_score_says_which_entry_decided_it():
+    # A compounded total is a multiplication, so one entry can carry all of it
+    # while looking like a row among sixty. Three entries in one token were the
+    # whole 566,639x and the table gave no way to see that.
+    from metic import store
+    conn = store.connect(":memory:")
+    try:
+        for n, (token, moves) in enumerate((
+                ("AAAA", [100, 100, 100, 100, 100, 100, 101]),      # flat
+                ("BBBB", [100, 100, 100, 100, 100, 100, 100]),      # flat
+                ("CCCC", [100, 300, 900, 2700, 2700, 2700, 2700]))):  # the runner
+            ladder = store.insert(conn, "ladders", {
+                "token": token, "symbol": token, "day": "2026-09-21",
+                "opening_stake": 1.0, "next_stake": 1.0, "opened_at": 0})
+            store.insert(conn, "rungs", {
+                "ladder_id": ladder, "idx": 1, "stake": 1.0,
+                "entry_price": moves[0], "opened_at": 0})
+            for i, price in enumerate(moves):
+                store.insert(conn, "ticks", {
+                    "token": token, "at": i * 300, "price": price,
+                    "block_id": n * 1000 + i, "source": "test"})
+
+        row = next(r for r in replay.score(conn) if r["rule"] == "trail 15%")
+        assert row["entries"] == 3
+        assert row["top_symbol"] == "CCCC"
+        # The whole total is one token, and the column has to show it.
+        assert row["compounded"] > 20
+        assert row["without_top"] < 1.1
+    finally:
+        conn.close()
