@@ -47,6 +47,16 @@ EPS = 1e-9
 #: stays down, a runner stays up. Only a round trip is impossible.
 SPIKE_RATIO = 3.0
 
+#: The aggregator sometimes prices a token through a different pool, and the
+#: `liquidity` it reports changes with it. Measured on 7s5kfdQE: 7.14e-05 at
+#: $12,705 of liquidity, then 8.57e-04 at $146,497, then 7.22e-05 at $12,550 -
+#: a 12x "move" that is really two pools being quoted alternately. Across the
+#: 200 busiest tokens, **43% of price jumps of 3x or more arrive with a
+#: liquidity jump of 3x or more**. That makes liquidity a far sharper tell
+#: than the shape of the price alone, and it costs nothing: the field is
+#: already stored on every tick.
+POOL_RATIO = 3.0
+
 #: How close an excursion must come back to where it started to count as
 #: having retraced rather than having moved.
 NEIGHBOUR_TOLERANCE = 2.0
@@ -171,6 +181,23 @@ def collapse(ticks: list[dict]) -> list[dict]:
     return out
 
 
+def switched_pool(before: dict, tick: dict) -> bool:
+    """Did the quote move because the price moved, or because the pool did?
+
+    A price and its liquidity are read from the same route in the same call.
+    When both jump together the aggregator answered from somewhere else, and
+    the two numbers are not on the same ruler - the same mistake as pricing an
+    entry from one feed and its exit from another, one level down.
+    """
+    a, b = before.get("liquidity"), tick.get("liquidity")
+    if not a or not b:
+        return False
+    price_jumped = (before["price"] > 0 and tick["price"] > 0
+                    and max(tick["price"] / before["price"],
+                            before["price"] / tick["price"]) >= SPIKE_RATIO)
+    return price_jumped and max(b / a, a / b) >= POOL_RATIO
+
+
 def despike(ticks: list[dict]) -> list[dict]:
     """Drop excursions that fully retrace within seconds.
 
@@ -196,10 +223,27 @@ def despike(ticks: list[dict]) -> list[dict]:
     if len(ticks) < 3:
         return ticks
     keep = [True] * len(ticks)
+    base_i = 0
     i = 1
-    while i < len(ticks) - 1:
-        base, price = ticks[i - 1]["price"], ticks[i]["price"]
-        if base <= 0 or price <= 0 or max(price / base, base / price) < SPIKE_RATIO:
+    while i < len(ticks):
+        # Compare against the last tick still standing, never against one just
+        # discarded. A pool switch lasting two readings had its first dropped
+        # and its second kept, because the second agreed with the first - and
+        # that one surviving reading was a +1542% entry in the rule table.
+        before, tick = ticks[base_i], ticks[i]
+        if before["price"] <= 0 or tick["price"] <= 0:
+            base_i = i
+            i += 1
+            continue
+        if max(tick["price"] / before["price"],
+               before["price"] / tick["price"]) < SPIKE_RATIO:
+            base_i = i
+            i += 1
+            continue
+        if switched_pool(before, tick):
+            # A different pool, not a different price. No retrace needed: the
+            # liquidity already said this number is on another ruler.
+            keep[i] = False
             i += 1
             continue
         # An excursion started. Does it come back, and how fast?
@@ -207,15 +251,15 @@ def despike(ticks: list[dict]) -> list[dict]:
             later = ticks[j]["price"]
             if later <= 0:
                 continue
-            if max(later / base, base / later) <= NEIGHBOUR_TOLERANCE:
+            if max(later / before["price"], before["price"] / later) <= NEIGHBOUR_TOLERANCE:
                 if ticks[j]["at"] - ticks[i]["at"] <= SPIKE_MAX_SEC:
                     for k in range(i, j):
                         keep[k] = False
-                i = j
+                base_i = j
+                i = j + 1
                 break
         else:
             break       # never came back: a real move, and the path ends in it
-        i += 1
     return [t for t, ok in zip(ticks, keep) if ok]
 
 
@@ -245,6 +289,8 @@ def signature(ticks: list[dict]) -> dict:
 
     jumps = [b / a for a, b in zip(prices_, prices_[1:])]
     worst = max(max(jumps), 1 / min(jumps))
+    if any(switched_pool(a, b) for a, b in zip(blocks, blocks[1:])):
+        return {"blocks": len(prices_), "max_jump": worst, "path": "pool"}
     if len(despike(blocks)) != len(blocks):
         verdict = "spiked"       # an excursion in here retraced within seconds
     elif worst >= GRADUAL_JUMP:
@@ -284,9 +330,16 @@ def score(conn: sqlite3.Connection, rules: dict | None = None,
           min_ticks: int = 6) -> list[dict]:
     """Run every rule over every path and total the results.
 
-    `total` is the product of the multiples, not their sum - these entries
-    compound into each other in a ladder, and averaging them would describe a
-    strategy nobody is running.
+    **It does not multiply the multiples.** It used to, on the reasoning that a
+    ladder compounds - and within one token it does. But these entries run in
+    *parallel*, twenty at a time, each staking about a SOL out of a hundred.
+    Multiplying 211 of them together describes a strategy that puts the entire
+    bankroll into one trade, waits, then puts all of it into the next. Nobody
+    runs that, and it is what printed 2,637x next to a +0.68% median.
+
+    What is reported instead is what the bot actually does: stake the same
+    amount on every entry and add up the results. That number can be read
+    directly as "per SOL staked", and it cannot be carried by one row.
     """
     rules = rules or DEFAULT_RULES
     entries = paths(conn, min_ticks)
@@ -297,9 +350,10 @@ def score(conn: sqlite3.Connection, rules: dict | None = None,
         if not outcomes:
             continue
         multiples = [o.multiple for o in outcomes]
-        compounded = 1.0
-        for m in multiples:
-            compounded *= m
+        # Equal stake on every entry, results added. This is what the bot does:
+        # about a SOL per entry, twenty entries live at once.
+        per_sol = sum(m - 1 for m in multiples) / len(multiples)
+        total_sol = sum(m - 1 for m in multiples)
         wins = sum(1 for m in multiples if m > 1)
 
         # Which single entry decided this, and what is left without it. A
@@ -308,13 +362,15 @@ def score(conn: sqlite3.Connection, rules: dict | None = None,
         # here: three entries in one token were the whole figure, and the table
         # gave no way to see it.
         top = max(range(len(multiples)), key=lambda i: abs(multiples[i] - 1))
-        without_top = compounded / multiples[top] if multiples[top] else compounded
+        rest = [m for i, m in enumerate(multiples) if i != top]
+        without_top = (sum(m - 1 for m in rest) / len(rest) * 100) if rest else 0.0
         token_of_top = entries[top]["symbol"] or entries[top]["token"][:8]
 
         results.append({
             "rule": name,
             "entries": len(outcomes),
-            "compounded": compounded,
+            "per_entry_pct": per_sol * 100,
+            "total_sol": total_sol,
             "without_top": without_top,
             "top_symbol": token_of_top,
             "top_pct": (multiples[top] - 1) * 100,
@@ -327,7 +383,7 @@ def score(conn: sqlite3.Connection, rules: dict | None = None,
             "still_open": sum(1 for o in outcomes if o.reason == "still open"),
             "median_ticks": sorted(o.ticks_held for o in outcomes)[len(outcomes) // 2],
         })
-    results.sort(key=lambda r: r["compounded"], reverse=True)
+    results.sort(key=lambda r: r["per_entry_pct"], reverse=True)
     return results
 
 

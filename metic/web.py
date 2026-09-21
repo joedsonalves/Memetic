@@ -586,14 +586,15 @@ function renderRules() {
   const cols = rows.map(r => r.rule);
   const per = S.rule_rows || [];
   $("rules").innerHTML = '<div class="scroll"><table><thead><tr>'
-    + [["Rule", ""], ["Compounded", "Every entry's result multiplied together, "
-        + "because a ladder compounds - these entries fund each other rather "
-        + "than being averaged."],
+    + [["Rule", ""], ["Per entry", "Stake the same amount on every entry and "
+        + "average the results - which is what the bot does: about a SOL per "
+        + "entry, twenty live at once. This column used to multiply all the "
+        + "entries together, as if the whole bankroll went into one trade and "
+        + "then into the next. That is what printed 2,637x beside a +0.68% "
+        + "median."],
        ["Without its best", "The same figure with the single entry that "
         + "contributed most removed. If the two columns are far apart, the rule "
-        + "was not measured on sixty entries - it was measured on one. This "
-        + "column exists because a 15.8x quote that lasted nine seconds once "
-        + "made a losing rule read 566,639x."],
+        + "was not measured on hundreds of entries - it was measured on one."],
        ["Median", ""], ["Best", ""], ["Worst", ""],
        ["Win rate", "Counted over every entry, marking the unresolved ones to "
         + "the last price seen."],
@@ -603,10 +604,10 @@ function renderRules() {
         .map(([h, tip]) => "<th>" + h + (tip ? hint(tip) : "") + "</th>").join("")
     + "</tr></thead><tbody>" + rows.map(r => "<tr>"
       + "<td>" + esc(r.rule) + "</td>"
-      + '<td class="' + (r.compounded > 1 ? "up" : "down") + '"><b>'
-        + r.compounded.toFixed(3) + "x</b></td>"
-      + '<td class="' + (r.without_top > 1 ? "up" : "down") + '">'
-        + r.without_top.toFixed(3) + 'x <span class="dim">' + esc(r.top_symbol) + "</span></td>"
+      + '<td class="' + sign(r.per_entry_pct) + '"><b>'
+        + pct(r.per_entry_pct) + "</b></td>"
+      + '<td class="' + sign(r.without_top) + '">' + pct(r.without_top)
+        + ' <span class="dim">' + esc(r.top_symbol) + "</span></td>"
       + '<td class="' + sign(r.median_pct) + '">' + pct(r.median_pct) + "</td>"
       + '<td class="up">' + pct(r.best_pct) + "</td>"
       + '<td class="down">' + pct(r.worst_pct) + "</td>"
@@ -616,8 +617,8 @@ function renderRules() {
     + (per.length
        ? '<div class="k dim" style="margin:12px 0 8px">Entry by entry, where a total hides the story'
          + info("One entry can decide the whole comparison. Read this before believing "
-                + "the totals above - a single rug or a single runner moves a compounded "
-                + "figure further than every other row put together.") + "</div>"
+                + "the totals above - a single rug or a single runner moves an "
+                + "average further than every other row put together.") + "</div>"
          + '<div class="scroll"><table><thead><tr><th>Token</th>'
          + cols.map(c => "<th>" + esc(c) + "</th>").join("") + "</tr></thead><tbody>"
          + per.map(e => "<tr><td><b>" + esc(e.symbol || short(e.token)) + "</b></td>"
