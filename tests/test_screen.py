@@ -411,3 +411,74 @@ def test_the_verdict_stored_was_decided_on_the_rates_stored(conn):
                           "ORDER BY id DESC LIMIT 1")
     assert row["swaps_rate"] == 10.0
     assert row["verdict_code"] == "quiet"
+
+
+# --- one ticker, many contracts ------------------------------------------
+#
+# MCAT wore seventeen contracts in one afternoon, sixteen inside twenty
+# minutes, each from a different creator wallet.
+
+def test_a_cloned_ticker_is_refused(conn):
+    s = make_settings(max_same_ticker=1, same_ticker_window_min=30)
+    store.insert(conn, "observations",
+                 {"token": "othercontract", "symbol": "ZEBRA", "seen_at": NOW - 300})
+    obs = screen.look(conn, gmgn_row(), NOW)
+    verdict = screen.judge(obs, s, screen.floor_from(s), conn)
+    assert not verdict.ok
+    assert verdict.code == "cloned_ticker"
+    assert not verdict.abandon      # the ticker is cloned, this contract is not proven bad
+
+
+def test_the_first_contract_of_a_ticker_passes(conn):
+    """Blacklisting the NAME would refuse the original too, and the original
+    is usually the one that actually ran - MCAT's first contract had $48k of
+    liquidity and a $134k cap. Only the later ones are copies."""
+    s = make_settings(max_same_ticker=1, same_ticker_window_min=30)
+    obs = screen.look(conn, gmgn_row(), NOW)
+    assert screen.judge(obs, s, screen.floor_from(s), conn).ok
+
+
+def test_an_old_reuse_of_a_ticker_is_a_coincidence(conn):
+    """Six hours apart is two people picking the same word. Without the
+    window this eventually refuses every common ticker."""
+    s = make_settings(max_same_ticker=1, same_ticker_window_min=30)
+    store.insert(conn, "observations",
+                 {"token": "longago", "symbol": "ZEBRA", "seen_at": NOW - 6 * 3600})
+    obs = screen.look(conn, gmgn_row(), NOW)
+    assert screen.judge(obs, s, screen.floor_from(s), conn).ok
+
+
+def test_the_same_contract_seen_twice_is_not_a_clone(conn):
+    """A token is re-observed every sweep. Counting itself would refuse every
+    token on its second look."""
+    s = make_settings(max_same_ticker=1, same_ticker_window_min=30)
+    first = screen.look(conn, gmgn_row(), NOW - 60)
+    screen.record(conn, first, screen.judge(first, s, screen.floor_from(s), conn))
+    later = screen.look(conn, gmgn_row(), NOW)
+    assert screen.judge(later, s, screen.floor_from(s), conn).ok
+
+
+def test_no_database_means_no_refusal(conn):
+    """judge() runs in tests and in the replay with nothing to ask. A check
+    that cannot be made is not a refusal."""
+    s = make_settings(max_same_ticker=1)
+    store.insert(conn, "observations",
+                 {"token": "othercontract", "symbol": "ZEBRA", "seen_at": NOW - 300})
+    assert screen.judge(screen.look(conn, gmgn_row(), NOW), s,
+                        screen.floor_from(s), None).ok
+
+
+def test_zero_turns_the_ticker_check_off(conn):
+    s = make_settings(max_same_ticker=0)
+    for i in range(5):
+        store.insert(conn, "observations",
+                     {"token": f"clone{i}", "symbol": "ZEBRA", "seen_at": NOW - 60})
+    assert screen.judge(screen.look(conn, gmgn_row(), NOW), s,
+                        screen.floor_from(s), conn).ok
+
+
+def test_a_cloned_ticker_is_not_a_safety_refusal():
+    """So the control group keeps buying a share of them. The measurement says
+    the copies are NOT less likely to run, so this exclusion above all others
+    has to stay testable."""
+    assert not screen.is_safety("cloned_ticker")
