@@ -114,7 +114,8 @@ def observe(item: dict, seen_at: int, source: str = "trending") -> dict:
     }
 
 
-def judge(observation: dict, s: Any, floor: guard.Floor) -> guard.Verdict:
+def judge(observation: dict, s: Any, floor: guard.Floor,
+          conn: sqlite3.Connection | None = None) -> guard.Verdict:
     """Everything the floor has to say about one observation.
 
     `guard` owns the three numbers that also govern a running ladder -
@@ -164,6 +165,20 @@ def judge(observation: dict, s: Any, floor: guard.Floor) -> guard.Verdict:
             return guard.Verdict(
                 False, f"only {float(buy_share) * 100:.0f}% of recent trades "
                        f"were buys - nobody is buying", code="no_buyers")
+
+    # A ticker worn by several contracts at once is a farm cloning whatever
+    # is trending. `conn` is optional because judge() is called in tests and
+    # in the replay with no database to ask, and a check that cannot be made
+    # is not a refusal.
+    if conn is not None and s.max_same_ticker:
+        others = store.contracts_named(
+            conn, observation.get("symbol") or "", observation.get("token") or "",
+            within_sec=int(float(s.same_ticker_window_min or 0) * 60),
+            at=observation.get("seen_at") or 0)
+        if others >= float(s.max_same_ticker):
+            return guard.Verdict(
+                False, f"{others} other contract(s) wearing the ticker "
+                       f"{observation.get('symbol')!r}", code="cloned_ticker")
 
     if s.max_top10_rate:
         top10 = observation.get("top10_rate")
@@ -334,7 +349,7 @@ def sweep(conn: sqlite3.Connection, s: Any, interval: str = "1h") -> dict:
         if already:
             verdict = guard.Verdict(False, f"abandoned: {already}", code="abandoned")
         else:
-            verdict = judge(observation, s, floor)
+            verdict = judge(observation, s, floor, conn)
 
         record(conn, observation, verdict)
         if verdict.ok:

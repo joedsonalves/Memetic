@@ -161,6 +161,25 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "operar. Medido em +2,3% de pico mediano abaixo de 0,45 contra +45% "
         "na faixa 0,55-0,65, mas essa separacao NAO sobrevive ao filtro de "
         "atividade, entao isto sai desligado. 0 = desligado."),
+    "MAX_SAME_TICKER": (
+        "Outros contratos com o mesmo ticker",
+        "Recusa um token cujo ticker ja apareceu neste tanto de OUTROS "
+        "contratos dentro da janela abaixo. MCAT vestiu dezessete contratos "
+        "numa tarde, dezesseis deles dentro de vinte minutos, cada um de uma "
+        "carteira criadora diferente - uma fazenda clonando qualquer ticker "
+        "que esteja em alta, com carteira nova por lancamento para nada "
+        "ligar. SI vestiu treze. Leia a versao honesta antes de confiar: as "
+        "copias NAO sao menos propensas a subir - medido, elas chegam a +50% "
+        "tanto quanto qualquer coisa, porque pegam carona na atencao que o "
+        "original conquistou. O que elas fazem e terminar pior: fim mediano "
+        "-13,9% contra -9,4%, colapsos 21% contra 17%. Custa 14% do livro "
+        "comprar isso. 0 = desligado."),
+    "SAME_TICKER_WINDOW_MIN": (
+        "Janela do ticker",
+        "Ate quando olhar para tras procurando outros contratos vestindo o "
+        "ticker. Um ticker reusado seis horas depois e coincidencia; dez "
+        "dentro de vinte minutos e um enxame. 0 = olhar a rodada inteira, o "
+        "que acabaria recusando toda palavra comum."),
     "MIN_LIQUIDITY_USD": (
         "Liquidez minima",
         "HIPOTESE, a ser substituida por dados. Abaixo de ~$4k e quase sempre "

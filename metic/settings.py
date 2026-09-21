@@ -131,6 +131,23 @@ FIELDS: tuple[Field, ...] = (
           "+2.3% median peak below 0.45 against +45% in the 0.55-0.65 band, "
           "but that separation does NOT survive once the activity gate is in "
           "place, so this ships off. 0 = off.", "", step=0.05),
+    Field("MAX_SAME_TICKER", "Floor", "float", 1.0, "Other contracts on the same ticker",
+          "Refuse a token whose ticker has already been seen on this many "
+          "OTHER contracts inside the window below. MCAT wore seventeen "
+          "contracts in one afternoon, sixteen of them inside twenty minutes, "
+          "each from a different creator wallet - a farm cloning whatever "
+          "ticker is trending, with a fresh wallet per launch so nothing "
+          "links them. SI wore thirteen. Read the honest version before "
+          "trusting it: the copies are NOT less likely to run - measured, "
+          "they reach +50% as often as anything else, because they ride the "
+          "attention the original earned. What they do is end worse: median "
+          "end -13.9% against -9.4%, collapses 21% against 17%. It costs 14% "
+          "of the book to buy that. 0 = off.", "contracts", step=1),
+    Field("SAME_TICKER_WINDOW_MIN", "Floor", "float", 30.0, "Ticker window",
+          "How far back to look for other contracts wearing the ticker. A "
+          "ticker reused six hours apart is a coincidence; ten inside twenty "
+          "minutes is a swarm. 0 = look over the whole run, which will "
+          "eventually refuse every common word.", "min", step=5),
     Field("MIN_LIQUIDITY_USD", "Floor", "float", 8_000.0, "Min liquidity",
           "HYPOTHESIS, to be replaced by data. Under ~$4k is nearly always a "
           "scam; $20k is a wide margin above that. Thin liquidity means the "

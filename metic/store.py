@@ -304,7 +304,38 @@ LATER_TABLES = (
         reason     TEXT NOT NULL DEFAULT ''
     )""",
     "CREATE INDEX IF NOT EXISTS watchlist_open ON watchlist (done, until)",
+    # A ticker is looked up by name on every candidate now, to find out how
+    # many contracts have worn it. Without this that is a full scan of the
+    # largest table in the database, once per token, every sweep.
+    "CREATE INDEX IF NOT EXISTS observations_symbol ON observations (symbol, token)",
 )
+
+
+def contracts_named(conn: sqlite3.Connection, symbol: str, token: str,
+                    within_sec: int = 0, at: int = 0) -> int:
+    """How many OTHER contracts have been seen wearing this ticker.
+
+    MCAT appeared on seventeen of them in one afternoon, sixteen inside twenty
+    minutes, each from a different creator wallet. That is not one scammer
+    relaunching - it is a farm cloning whatever ticker is trending, with a
+    fresh wallet per launch so nothing links them.
+
+    `within_sec` limits the count to contracts first seen recently, because a
+    ticker reused six hours apart is a coincidence and ten in twenty minutes
+    is a swarm.
+    """
+    if not symbol:
+        return 0
+    if within_sec:
+        found = row(
+            conn, "SELECT COUNT(*) n FROM (SELECT token, MIN(seen_at) fs "
+                  "FROM observations WHERE symbol = ? AND token <> ? "
+                  "GROUP BY token) WHERE fs >= ?",
+            (symbol, token, (at or now()) - within_sec))
+    else:
+        found = row(conn, "SELECT COUNT(DISTINCT token) n FROM observations "
+                          "WHERE symbol = ? AND token <> ?", (symbol, token))
+    return (found or {}).get("n", 0) or 0
 
 
 def migrate(conn: sqlite3.Connection) -> None:
