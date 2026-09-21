@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from metic.guard import Floor, check_entry, check_open_ladder
 
-FLOOR = Floor()
+#: Pinned on purpose. These tests are about what the rules DO, not about what
+#: the defaults happen to be this month - a test that breaks when a threshold
+#: is retuned is testing the threshold, and the whole project exists to retune
+#: thresholds.
+FLOOR = Floor(min_liquidity_usd=20_000, max_liquidity_usd=0,
+              min_market_cap_usd=50_000, min_age_min=15)
 GOOD = {"liquidity": 50_000, "market_cap": 200_000, "age_min": 60,
         "is_honeypot": False}
 
@@ -67,3 +72,27 @@ def test_the_two_floors_are_deliberately_different():
     # One number for both would abandon and re-enter a token hovering at the
     # boundary, over and over.
     assert FLOOR.abandon_liquidity_usd < FLOOR.min_liquidity_usd
+
+
+def test_liquidity_above_the_ceiling_is_refused():
+    """The useful half of the range is the low half. Above $60k a token
+    reached +50% only 2% of the time - the move has already happened."""
+    floor = Floor(min_liquidity_usd=8_000, max_liquidity_usd=60_000,
+                  min_market_cap_usd=0, min_age_min=0)
+    verdict = check_entry({**GOOD, "liquidity": 90_000}, floor)
+    assert not verdict.ok
+    assert verdict.code == "liquidity_deep"
+    assert not verdict.abandon          # deep, not broken - it may thin out
+
+
+def test_a_zero_ceiling_means_no_ceiling():
+    floor = Floor(min_liquidity_usd=8_000, max_liquidity_usd=0,
+                  min_market_cap_usd=0, min_age_min=0)
+    assert check_entry({**GOOD, "liquidity": 5_000_000}, floor)
+
+
+def test_the_ceiling_does_not_touch_a_running_ladder():
+    """check_open_ladder asks whether a held token is still SELLABLE. Deep
+    liquidity is the one thing that never makes it less so."""
+    floor = Floor(min_liquidity_usd=8_000, max_liquidity_usd=60_000)
+    assert check_open_ladder({**GOOD, "liquidity": 900_000}, floor)

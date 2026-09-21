@@ -93,13 +93,45 @@ FIELDS: tuple[Field, ...] = (
           "+9.25% - the 5% comes off the peak, not the entry. Configurable "
           "from day one because whether 5% survives memecoin noise is exactly "
           "what the paper phase has to answer.", "%", step=0.5),
+    Field("TAKE_PROFIT_PCT", "Exit", "float", 20.0, "Take profit",
+          "Close the whole entry the moment it is up this much. Replayed over "
+          "756 recorded paths it is the best settled performer at +17.15%, "
+          "against +4.51% for the 5% trail - but read the honest version "
+          "before believing it: the rules that look worse have settled on far "
+          "fewer entries, and a wide trail only ever closes the collapses, so "
+          "its average is selected against it. What this rule definitely does "
+          "is cap the runner. 49 tokens passed +50% after our stop fired, and "
+          "a +20% target gives up every one of those. 0 = off.", "%", step=5),
+    Field("STOP_PCT", "Exit", "float", 10.0, "Hard stop",
+          "Close the entry if it falls this far below the ENTRY price - not "
+          "below the peak, which is the trail's job. It exists because the "
+          "trail's promise is not kept: a 5% trail delivers -6.28% at the "
+          "median and fills more than 5% below its own stop on 21% of exits, "
+          "because the price gaps between readings. A stop measured from the "
+          "entry cannot drift. 0 = off.", "%", step=1),
+
     Field("MAX_HOLD_MIN", "Exit", "float", 0.0, "Time stop",
           "Close an entry after this many minutes whatever the price. A day "
           "trade that has become a hold is no longer the strategy. 0 = off.",
           "min", step=1),
 
     # --- the floor --------------------------------------------------------
-    Field("MIN_LIQUIDITY_USD", "Floor", "float", 20_000.0, "Min liquidity",
+    Field("MAX_BUY_SHARE", "Floor", "float", 0.85, "Max buy share",
+          "Refuse a token where this share or more of the recent trades were "
+          "buys. A token that only goes up is being walked up with no organic "
+          "sell side, and every one of those measured here gave the whole move "
+          "back - REK kept 2% of its peak, POKEMON 15%, NVIDIA 2%. It is close "
+          "to free: the ceiling costs 17 samples out of 2,560 and does not "
+          "move the measured lift at all, so it is here for the mechanism, not "
+          "for a number. 94% of one-sided tapes are quiet tokens the activity "
+          "gate already refuses. 0 = off.", "", step=0.05),
+    Field("MIN_BUY_SHARE", "Floor", "float", 0.0, "Min buy share",
+          "Refuse a token where fewer than this share of recent trades were "
+          "buys - nobody is buying, so there is no move to trade. Measured at "
+          "+2.3% median peak below 0.45 against +45% in the 0.55-0.65 band, "
+          "but that separation does NOT survive once the activity gate is in "
+          "place, so this ships off. 0 = off.", "", step=0.05),
+    Field("MIN_LIQUIDITY_USD", "Floor", "float", 8_000.0, "Min liquidity",
           "HYPOTHESIS, to be replaced by data. Under ~$4k is nearly always a "
           "scam; $20k is a wide margin above that. Thin liquidity means the "
           "exit costs more than the edge - and liquidity is the one thing a "
@@ -109,13 +141,27 @@ FIELDS: tuple[Field, ...] = (
           "As a share of the entry floor. Deliberately a different number: one "
           "line for both would abandon and re-enter a token hovering at the "
           "boundary, over and over.", "%", step=5),
-    Field("MIN_MARKET_CAP_USD", "Floor", "float", 50_000.0, "Min market cap",
+    Field("MAX_LIQUIDITY_USD", "Floor", "float", 60_000.0, "Max liquidity",
+          "Refuse a token with MORE liquidity than this. The useful half of "
+          "the range is the low half, which took a long time to believe: "
+          "above $60k a token reached +50% only 2% of the time. By then the "
+          "move worth trading has happened and what is left is a large, slow "
+          "token. 0 = no ceiling.", "$", step=5000),
+    Field("MIN_SWAPS_RATE", "Floor", "float", 50.0, "Min trades per minute",
+          "Measured between two looks, from the screener, and free - which is "
+          "the point. The chain depth check measures the same thing far more "
+          "exactly, but it costs two RPC calls per candidate and the public "
+          "node throttles it. This thins the list first, so the expensive "
+          "check only runs on tokens that could pass it. 50/min is where the "
+          "measurement turns: under 20/min the median 30-minute peak is +10%, "
+          "in the 50-120 band it is +39%. 0 = off.", "/min", step=10),
+    Field("MIN_MARKET_CAP_USD", "Floor", "float", 0.0, "Min market cap",
           "HYPOTHESIS. Below this the book cannot absorb a ladder.", "$", step=5000),
-    Field("MIN_AGE_MIN", "Floor", "float", 15.0, "Min age",
+    Field("MIN_AGE_MIN", "Floor", "float", 0.0, "Min age",
           "HYPOTHESIS. A token younger than this has no price history to "
           "trail against, and its first minutes are the sniper's game rather "
           "than a day trader's.", "min", step=1),
-    Field("MAX_AGE_HOURS", "Floor", "float", 0.0, "Max age",
+    Field("MAX_AGE_HOURS", "Floor", "float", 2.0, "Max age",
           "0 = off. Here for when the data says freshness matters.", "h", step=1),
     Field("MAX_RUG_RATIO", "Floor", "float", 0.5, "Max rug ratio",
           "GMGN's own rug ratio ceiling. 0 = do not check.", step=0.05),

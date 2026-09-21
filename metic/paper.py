@@ -260,6 +260,32 @@ def run_exits(conn: sqlite3.Connection, s: Any) -> list[str]:
                      {"peak_price": peak, "last_price": tick.price,
                       "priced_at": tick.at}, "id = ?", (rung_row["id"],))
 
+        # The target and the hard stop are measured from the ENTRY, and they
+        # are checked before the trail because they are the tighter promise.
+        # The trail's promise is not kept - it delivers -6.28% at the median
+        # on a 5% rule and fills more than 5% below its own stop on 21% of
+        # exits, because the price gaps between readings. A level measured
+        # from a price that cannot move is the one thing here that does not
+        # drift.
+        entry_price = rung_row["entry_price"] or 0
+        if entry_price > 0:
+            move = (tick.price / entry_price - 1) * 100
+            if s.take_profit_pct and move >= float(s.take_profit_pct):
+                result = close_rung(conn, s, rung_row, tick.price,
+                                    f"target +{float(s.take_profit_pct):g}%")
+                done.append(f"{rung_row['symbol'] or rung_row['token'][:8]} "
+                            f"#{rung_row['idx']} took profit at {tick.price:.8g} "
+                            f"({(result['rung'].multiple - 1) * 100:+.2f}%)")
+                continue
+            if s.stop_pct and move <= -float(s.stop_pct):
+                result = close_rung(conn, s, rung_row, tick.price,
+                                    f"hard stop -{float(s.stop_pct):g}%",
+                                    stop_price=entry_price * (1 - float(s.stop_pct) / 100))
+                done.append(f"{rung_row['symbol'] or rung_row['token'][:8]} "
+                            f"#{rung_row['idx']} hard stopped at {tick.price:.8g} "
+                            f"({(result['rung'].multiple - 1) * 100:+.2f}%)")
+                continue
+
         watcher = trail.Trail(entry=rung_row["entry_price"],
                               pct=float(rung_row["trail_pct"] or 0),
                               peak=peak)

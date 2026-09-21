@@ -477,3 +477,88 @@ def test_the_feed_answering_is_recorded_apart_from_the_ticks(conn, monkeypatch):
     prices.note_seen(conn, [tick])
     assert prices.feed_age(conn, TOKEN) >= 0
     assert prices.feed_age(conn, "NEVER-SEEN") == -1
+
+
+# --- the target and the hard stop ---------------------------------------
+#
+# Added with the first measured strategy. The trail stays, but it is no longer
+# the only thing that can close a position, and these two are measured from
+# the entry price - a level that cannot drift.
+
+def open_one(conn, monkeypatch, price=1.0, **overrides):
+    s = make_settings(bankroll_sol=100, stake_pct=1, **overrides)
+    feed(monkeypatch, price)
+    paper.run_entries(conn, s, [observation(price=price)])
+    return s
+
+
+def test_a_target_closes_the_whole_entry(conn, monkeypatch):
+    s = open_one(conn, monkeypatch, take_profit_pct=20, stop_pct=0, trail_pct=0)
+    feed(monkeypatch, 1.25)
+    lines = paper.run_exits(conn, s)
+    rung = store.row(conn, "SELECT * FROM rungs")
+    assert rung["result"] is not None
+    assert "target +20%" in rung["reason"]
+    assert lines and "took profit" in lines[0]
+
+
+def test_a_target_does_not_fire_below_it(conn, monkeypatch):
+    s = open_one(conn, monkeypatch, take_profit_pct=20, stop_pct=0, trail_pct=0)
+    feed(monkeypatch, 1.19)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is None
+
+
+def test_the_hard_stop_is_measured_from_the_entry_not_the_peak(conn, monkeypatch):
+    """The trail's promise is not kept: a 5% rule delivers -6.28% at the
+    median because the price gaps between readings. A level measured from a
+    price that cannot move is the one thing here that does not drift."""
+    s = open_one(conn, monkeypatch, take_profit_pct=0, stop_pct=10, trail_pct=0)
+    feed(monkeypatch, 2.0)          # peak far above the entry
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is None
+    feed(monkeypatch, 0.89)         # -11% from ENTRY, -55% from the peak
+    paper.run_exits(conn, s)
+    rung = store.row(conn, "SELECT * FROM rungs")
+    assert rung["result"] is not None
+    assert "hard stop" in rung["reason"]
+    assert rung["stop_price"] == pytest.approx(0.9)
+
+
+def test_the_target_is_checked_before_the_trail(conn, monkeypatch):
+    """Both could fire on one tick. The target is the tighter promise, and a
+    position that reached it should be recorded as having reached it."""
+    s = open_one(conn, monkeypatch, take_profit_pct=20, stop_pct=0, trail_pct=5)
+    feed(monkeypatch, 1.30)
+    paper.run_exits(conn, s)
+    assert "target" in store.row(conn, "SELECT * FROM rungs")["reason"]
+
+
+def test_zero_turns_the_target_and_the_stop_off(conn, monkeypatch):
+    """`0` means off, never 'sell immediately' and never 'stop at zero loss'.
+    This is the single most dangerous ambiguity in a trading configuration."""
+    s = open_one(conn, monkeypatch, take_profit_pct=0, stop_pct=0, trail_pct=0)
+    feed(monkeypatch, 5.0)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is None
+    feed(monkeypatch, 0.01)
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is None
+
+
+def test_the_trail_still_works_with_both_off(conn, monkeypatch):
+    s = open_one(conn, monkeypatch, take_profit_pct=0, stop_pct=0, trail_pct=5)
+    feed(monkeypatch, 2.0)
+    paper.run_exits(conn, s)
+    feed(monkeypatch, 1.85)         # -7.5% off the peak
+    paper.run_exits(conn, s)
+    assert "trailing" in store.row(conn, "SELECT * FROM rungs")["reason"]
+
+
+def test_a_violent_tick_still_waits_for_a_second_one(conn, monkeypatch):
+    """The confirmation rule predates this and must survive it: a fake spike
+    that closed a healthy position is exactly what it exists to stop."""
+    s = open_one(conn, monkeypatch, take_profit_pct=20, stop_pct=10, trail_pct=0)
+    feed(monkeypatch, 0.05)         # a 95% fall in one reading
+    paper.run_exits(conn, s)
+    assert store.row(conn, "SELECT * FROM rungs")["result"] is None

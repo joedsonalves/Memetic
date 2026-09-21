@@ -31,9 +31,14 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Floor:
     """What a token has to be before any of my money goes into it."""
-    min_liquidity_usd: float = 20_000.0
-    min_market_cap_usd: float = 50_000.0
-    min_age_min: float = 15.0
+    min_liquidity_usd: float = 8_000.0
+    #: The useful half of the range is the LOW half, which took two months to
+    #: believe. Above $60k a token reached +50% only 2% of the time: by then
+    #: the move that was worth trading has already happened and what is left
+    #: is a large, slow token. 0 = no ceiling.
+    max_liquidity_usd: float = 60_000.0
+    min_market_cap_usd: float = 0.0
+    min_age_min: float = 0.0
     #: Below this the ladder is abandoned rather than paused. Expressed as a
     #: share of the entry floor so the two move together when one is tuned.
     abandon_at_pct: float = 50.0
@@ -91,6 +96,11 @@ def check_entry(token: dict, floor: Floor) -> Verdict:
         return Verdict(False, f"liquidity ${liquidity:,.0f} < "
                               f"${floor.min_liquidity_usd:,.0f}",
                        code="liquidity_thin")
+
+    if floor.max_liquidity_usd and liquidity > floor.max_liquidity_usd:
+        return Verdict(False, f"liquidity ${liquidity:,.0f} > "
+                              f"${floor.max_liquidity_usd:,.0f} - the move has "
+                              f"already happened", code="liquidity_deep")
 
     market_cap = token.get("market_cap")
     if floor.min_market_cap_usd:

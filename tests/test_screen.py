@@ -8,8 +8,22 @@ from metic import guard, screen, store
 from metic.settings import FIELDS, Settings
 
 
+#: The floor these tests were written against, pinned so they keep testing the
+#: RULES rather than whatever the defaults are this month. Retuning a threshold
+#: is the entire point of this project; a suite that fails when one moves is a
+#: suite that argues against its own purpose. A test about a new gate turns
+#: that gate on for itself.
+PINNED = {
+    "MIN_LIQUIDITY_USD": 20_000.0, "MAX_LIQUIDITY_USD": 0.0,
+    "MIN_MARKET_CAP_USD": 50_000.0, "MIN_AGE_MIN": 15.0,
+    "MAX_AGE_HOURS": 0.0, "MIN_SWAPS_RATE": 0.0,
+    "MAX_BUY_SHARE": 0.0, "MIN_BUY_SHARE": 0.0,
+}
+
+
 def make_settings(**overrides):
     values = {f.key: f.default for f in FIELDS}
+    values.update(PINNED)
     values.update({k.upper(): v for k, v in overrides.items()})
     return Settings(values)
 
@@ -269,3 +283,76 @@ def test_a_half_reset_counter_does_not_crash_the_share(conn):
     assert row["buys_rate"] is None
     assert row["sells_rate"] is not None
     assert row["buy_share"] is None     # meaningless, not merely smaller
+
+
+# --- the gates added with the first measured strategy ---------------------
+
+def test_a_one_sided_tape_is_refused(conn):
+    """A token that only goes up is being walked up with no organic sell
+    side, and every one measured gave the whole move back."""
+    s = make_settings(max_buy_share=0.85)
+    obs = screen.observe(gmgn_row(), store.now())
+    obs["buy_share"] = 0.93
+    verdict = screen.judge(obs, s, screen.floor_from(s))
+    assert not verdict.ok
+    assert verdict.code == "one_sided"
+    assert not verdict.abandon      # it may yet start trading two ways
+
+
+def test_a_one_sided_tape_is_not_a_safety_refusal():
+    """So the control group still buys a share of them. Excluding them from
+    the control is how an exclusion stops being testable."""
+    assert not screen.is_safety("one_sided")
+    assert not screen.is_safety("quiet")
+    assert not screen.is_safety("liquidity_deep")
+
+
+def test_no_buyers_is_refused_when_the_floor_is_on(conn):
+    s = make_settings(min_buy_share=0.45)
+    obs = screen.observe(gmgn_row(), store.now())
+    obs["buy_share"] = 0.20
+    assert screen.judge(obs, s, screen.floor_from(s)).code == "no_buyers"
+
+
+def test_the_buy_share_floor_ships_off(conn):
+    """Its separation does not survive the activity gate, so it is off until
+    something measures otherwise."""
+    from metic.settings import BY_KEY
+    assert BY_KEY["MIN_BUY_SHARE"].default == 0.0
+    assert BY_KEY["MAX_BUY_SHARE"].default == 0.85
+
+
+def test_an_unknown_buy_share_does_not_refuse(conn):
+    """Absent is not evidence. A token the screener did not describe is not a
+    token proven one-sided."""
+    s = make_settings(max_buy_share=0.85, min_buy_share=0.45)
+    obs = screen.observe(gmgn_row(), store.now())
+    obs["buy_share"] = None
+    assert screen.judge(obs, s, screen.floor_from(s)).ok
+
+
+def test_a_quiet_token_is_refused_before_the_chain_is_asked(conn):
+    """The point of this gate is that it is free. The chain measures the same
+    thing far better and costs two RPC calls a candidate."""
+    s = make_settings(min_swaps_rate=50)
+    obs = screen.observe(gmgn_row(), store.now())
+    obs["swaps_rate"] = 7.0
+    assert screen.judge(obs, s, screen.floor_from(s)).code == "quiet"
+
+
+def test_an_unmeasured_swaps_rate_passes(conn):
+    """The first look at a token has no previous look to measure a rate
+    between. Refusing it would refuse every token exactly once, at the only
+    moment it is young enough to be worth buying."""
+    s = make_settings(min_swaps_rate=50)
+    obs = screen.observe(gmgn_row(), store.now())
+    obs["swaps_rate"] = None
+    assert screen.judge(obs, s, screen.floor_from(s)).ok
+
+
+def test_zero_turns_each_new_gate_off(conn):
+    s = make_settings(min_swaps_rate=0, max_buy_share=0, min_buy_share=0,
+                      max_liquidity_usd=0)
+    obs = screen.observe(gmgn_row(), store.now())
+    obs.update({"swaps_rate": 0.0, "buy_share": 1.0, "liquidity": 5_000_000})
+    assert screen.judge(obs, s, screen.floor_from(s)).ok

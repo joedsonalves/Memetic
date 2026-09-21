@@ -141,6 +141,30 @@ def judge(observation: dict, s: Any, floor: guard.Floor) -> guard.Verdict:
                                  f"rug ratio {rug:.2f} > {s.max_rug_ratio:g}",
                                  abandon=True, code="rug_ratio")
 
+    # A token that only goes up is being walked up with no organic sell side.
+    # Every one measured gave the whole move back: REK kept 2% of its peak,
+    # POKEMON 15%, NVIDIA 2%. The ceiling is close to free - it costs 17
+    # samples in 2,560 and does not move the measured lift - so it is here for
+    # the mechanism rather than for a number, and the floor under it ships off
+    # because its separation does not survive the activity gate.
+    if s.min_swaps_rate:
+        swaps_rate = observation.get("swaps_rate")
+        if swaps_rate is not None and float(swaps_rate) < float(s.min_swaps_rate):
+            return guard.Verdict(
+                False, f"{float(swaps_rate):.0f} trades/min, floor "
+                       f"{float(s.min_swaps_rate):g}/min", code="quiet")
+
+    buy_share = observation.get("buy_share")
+    if buy_share is not None:
+        if s.max_buy_share and float(buy_share) >= float(s.max_buy_share):
+            return guard.Verdict(
+                False, f"{float(buy_share) * 100:.0f}% of recent trades were "
+                       f"buys - a one-sided tape", code="one_sided")
+        if s.min_buy_share and float(buy_share) < float(s.min_buy_share):
+            return guard.Verdict(
+                False, f"only {float(buy_share) * 100:.0f}% of recent trades "
+                       f"were buys - nobody is buying", code="no_buyers")
+
     if s.max_top10_rate:
         top10 = observation.get("top10_rate")
         if top10 is not None and top10 > s.max_top10_rate:
@@ -173,6 +197,7 @@ def is_safety(code: str) -> bool:
 def floor_from(s: Any) -> guard.Floor:
     return guard.Floor(
         min_liquidity_usd=float(s.min_liquidity_usd or 0),
+        max_liquidity_usd=float(s.max_liquidity_usd or 0),
         min_market_cap_usd=float(s.min_market_cap_usd or 0),
         min_age_min=float(s.min_age_min or 0),
         abandon_at_pct=float(s.abandon_liquidity_pct or 0),
