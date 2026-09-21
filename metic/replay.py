@@ -219,6 +219,41 @@ def despike(ticks: list[dict]) -> list[dict]:
     return [t for t, ok in zip(ticks, keep) if ok]
 
 
+#: Below this, every move in a path was small enough that the block after it
+#: agreed. Above it, one reading carried the result and deserves to be named.
+GRADUAL_JUMP = 1.5
+
+
+def signature(ticks: list[dict]) -> dict:
+    """How a price path was built: block by block, or in one reading.
+
+    The question this answers is the one worth asking of any large number the
+    dashboard shows - "is that real?" - and it is answerable without leaving
+    the database, because a real climb and a bad quote do not look alike.
+
+    BMW went from 0.000508 to 0.001242 across 541 blocks with a largest single
+    move of 1.02x. SCAM went 15.8x in one block and came back. Both showed a
+    big percentage; only one of them was a price.
+
+    Three verdicts, and none of them is a prediction about where the token goes
+    next. They describe only how much of the number rests on a single reading.
+    """
+    blocks = collapse(ticks)
+    prices_ = [t["price"] for t in blocks if t["price"] > 0]
+    if len(prices_) < 3:
+        return {"blocks": len(prices_), "max_jump": 0.0, "path": "short"}
+
+    jumps = [b / a for a, b in zip(prices_, prices_[1:])]
+    worst = max(max(jumps), 1 / min(jumps))
+    if len(despike(blocks)) != len(blocks):
+        verdict = "spiked"       # an excursion in here retraced within seconds
+    elif worst >= GRADUAL_JUMP:
+        verdict = "jumped"       # real so far, but one reading carries it
+    else:
+        verdict = "gradual"      # every move was confirmed by the next block
+    return {"blocks": len(prices_), "max_jump": worst, "path": verdict}
+
+
 # --- replaying the entries that really happened -------------------------
 
 def paths(conn: sqlite3.Connection, min_ticks: int = 6) -> list[dict]:
