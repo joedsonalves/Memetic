@@ -133,6 +133,47 @@ def trail_study(conn: sqlite3.Connection, s: Any) -> dict:
     }
 
 
+def floor_study(conn: sqlite3.Connection) -> list[dict]:
+    """Is the floor worth anything? The question the control group answers.
+
+    Until there were control entries this was unanswerable: the floor had let
+    through every trade in the database, so there was nothing to compare it
+    against. A filter cannot be judged from the trades it allowed.
+    """
+    rows = store.rows(
+        conn,
+        "SELECT l.control, l.control_reason, COUNT(*) n, "
+        "  AVG((r.result/r.stake - 1) * 100) avg_pct, "
+        "  SUM(r.result - r.stake - r.fees) pnl, "
+        "  SUM(r.result > r.stake) wins, "
+        "  MIN((r.result/r.stake - 1) * 100) worst "
+        "FROM rungs r JOIN ladders l ON l.id = r.ladder_id "
+        "WHERE r.result IS NOT NULL AND r.stake > 0 "
+        "GROUP BY l.control")
+    out = []
+    for row in rows:
+        out.append({
+            "group": "refused by the floor (control)" if row["control"]
+                     else "passed the floor",
+            "control": bool(row["control"]),
+            "entries": row["n"],
+            "avg_pct": row["avg_pct"],
+            "pnl": row["pnl"],
+            "win_rate": (row["wins"] / row["n"] * 100) if row["n"] else None,
+            "worst": row["worst"],
+        })
+
+    by_reason = store.rows(
+        conn,
+        "SELECT l.control_reason reason, COUNT(*) n, "
+        "  AVG((r.result/r.stake - 1) * 100) avg_pct, "
+        "  SUM(r.result > r.stake) wins "
+        "FROM rungs r JOIN ladders l ON l.id = r.ladder_id "
+        "WHERE r.result IS NOT NULL AND l.control = 1 AND r.stake > 0 "
+        "GROUP BY l.control_reason ORDER BY n DESC")
+    return [{"groups": out, "by_reason": by_reason}]
+
+
 def noise_study(conn: sqlite3.Connection, s: Any, limit: int = 12) -> list[dict]:
     """Is each token's ordinary minute wider than the stop guarding it?
 
@@ -172,6 +213,7 @@ def state(conn: sqlite3.Connection) -> dict:
         "ladders": ladders(conn),
         "refusals": screen.refusal_counts(conn, store.now() - 86400),
         "trail_study": trail_study(conn, s),
+        "floor_study": floor_study(conn)[0],
         "rules": replay.score(conn),
         "rule_rows": replay.per_entry(conn)[:14],
         "noise": noise_study(conn, s),
@@ -308,6 +350,9 @@ PAGE = r"""<!doctype html>
 
   <h2>Exit rules, replayed over the same prices <span class="dim" id="rules-n"></span></h2>
   <div id="rules"></div>
+
+  <h2>Is the floor worth anything?</h2>
+  <div id="floor"></div>
 
   <h2>Noise against the stop</h2>
   <div id="noise"></div>
@@ -534,6 +579,45 @@ function renderRules() {
        : "");
 }
 
+function renderFloor() {
+  const f = S.floor_study || {}, groups = f.groups || [];
+  const tip = "A filter cannot be judged from the trades it allowed. So a share "
+    + "of the tokens the floor REFUSES gets traded anyway, tagged as a control - "
+    + "safety refusals excluded, since buying a known honeypot for science is "
+    + "not science. If the control group does as well as the floor group, the "
+    + "floor is costing opportunities and buying nothing.";
+  if (groups.length < 2) {
+    $("floor").innerHTML = '<div class="empty">Waiting for control entries'
+      + info(tip) + '. Set <b>Control group</b> above 0 in the Floor settings and '
+      + 'the comparison fills in as they close.</div>';
+    return;
+  }
+  $("floor").innerHTML = '<div class="scroll"><table><thead><tr>'
+    + ["Group", "Entries", "Average", "Win rate", "Worst", "Total"]
+        .map(h => "<th>" + h + "</th>").join("")
+    + "</tr></thead><tbody>" + groups.map(g => "<tr>"
+      + "<td>" + esc(g.group) + (g.control ? "" : info(tip)) + "</td>"
+      + '<td class="dim">' + g.entries + "</td>"
+      + '<td class="' + sign(g.avg_pct) + '">' + pct(g.avg_pct) + "</td>"
+      + '<td class="dim">' + (g.win_rate === null ? "-" : g.win_rate.toFixed(0) + "%") + "</td>"
+      + '<td class="down">' + pct(g.worst) + "</td>"
+      + '<td class="' + sign(g.pnl) + '">' + sol(g.pnl) + "</td>"
+      + "</tr>").join("") + "</tbody></table></div>"
+    + ((f.by_reason || []).length
+       ? '<div class="k dim" style="margin:12px 0 8px">Control entries by the reason '
+         + 'they were refused' + info("Which specific floor was wrong. A refusal "
+             + "reason whose control trades do well is a floor set too tight.")
+         + "</div><div class=\"scroll\"><table><thead><tr>"
+         + ["Refused for", "Entries", "Average", "Wins"].map(h => "<th>" + h + "</th>").join("")
+         + "</tr></thead><tbody>" + f.by_reason.map(r => "<tr>"
+             + '<td class="warn">' + esc(r.reason) + "</td>"
+             + '<td class="dim">' + r.n + "</td>"
+             + '<td class="' + sign(r.avg_pct) + '">' + pct(r.avg_pct) + "</td>"
+             + '<td class="dim">' + r.wins + "</td></tr>").join("")
+         + "</tbody></table></div>"
+       : "");
+}
+
 function renderNoise() {
   const rows = S.noise || [];
   if (!rows.length) { $("noise").innerHTML =
@@ -643,7 +727,7 @@ async function load() {
   try {
     S = await (await fetch("/api/state")).json();
     renderMoney(); renderStudy(); renderEntries(); renderLadders();
-    renderTrail(); renderRules(); renderNoise(); renderRefusals(); renderExits(); renderSettings();
+    renderTrail(); renderRules(); renderFloor(); renderNoise(); renderRefusals(); renderExits(); renderSettings();
   } catch (e) { toast("Could not reach the dashboard: " + e.message); }
 }
 load();

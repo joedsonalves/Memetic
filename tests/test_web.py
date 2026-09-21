@@ -108,3 +108,44 @@ def test_the_bankroll_card_shows_what_the_bot_actually_sizes_against():
         assert card["next_open"] < 1.0
     finally:
         conn.close()
+
+
+def test_a_schema_change_reaches_a_database_that_already_exists():
+    # CREATE TABLE IF NOT EXISTS does nothing to a table that already exists,
+    # so a new column is invisible to every database with real data in it.
+    # The runner died with "table ladders has no column named control".
+    import sqlite3
+    import tempfile
+    import pathlib as _p
+    path = _p.Path(tempfile.mkdtemp()) / "old.db"
+    old = sqlite3.connect(path)
+    # The real shape of `ladders` before the control group existed - a
+    # stripped-down fake would only prove the fake migrates.
+    old.executescript("""
+        CREATE TABLE ladders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL,
+            symbol TEXT NOT NULL DEFAULT '', day TEXT NOT NULL,
+            opened_at INTEGER NOT NULL, opening_stake REAL NOT NULL,
+            next_stake REAL NOT NULL, max_rungs INTEGER NOT NULL DEFAULT 0,
+            max_wins INTEGER NOT NULL DEFAULT 0, trail_pct REAL NOT NULL DEFAULT 0,
+            wins INTEGER NOT NULL DEFAULT 0, losses INTEGER NOT NULL DEFAULT 0,
+            realized REAL NOT NULL DEFAULT 0, fees_paid REAL NOT NULL DEFAULT 0,
+            stopped TEXT NOT NULL DEFAULT '', abandoned TEXT NOT NULL DEFAULT '',
+            closed_at INTEGER, paper INTEGER NOT NULL DEFAULT 1,
+            UNIQUE (token, day));
+        INSERT INTO ladders (token, day, opened_at, opening_stake, next_stake)
+        VALUES ('OldToken', '2026-09-20', 1789900000, 1.0, 1.0);
+    """)
+    old.close()
+
+    conn = store.connect(path)
+    try:
+        columns = [r[1] for r in conn.execute("PRAGMA table_info(ladders)")]
+        assert "control" in columns
+        assert "control_reason" in columns
+        # and the row that was already there survives, defaulted
+        row = store.row(conn, "SELECT token, control FROM ladders")
+        assert row["token"] == "OldToken"
+        assert row["control"] == 0
+    finally:
+        conn.close()

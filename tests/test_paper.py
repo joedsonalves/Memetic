@@ -229,3 +229,63 @@ def test_compounding_can_be_switched_off(conn, monkeypatch):
     feed(monkeypatch, 0.50)
     paper.run_exits(conn, s)
     assert paper.effective_bankroll(conn, s) == 100
+
+
+# --- the control group, which is how the floor gets judged --------------
+
+def refused(token, code, **over):
+    return {**observation(token=token, **over), "_code": code}
+
+
+def test_a_share_of_refused_tokens_is_traded_anyway(conn):
+    s = make_settings(control_pct=50)
+    rows = [refused(f"Tok{i}", "market_cap_small") for i in range(40)]
+    picked = paper.pick_control(rows, s)
+    assert 5 < len(picked) < 35          # roughly half, by hash not by luck
+    assert all(p["_control"] == "market_cap_small" for p in picked)
+
+
+def test_the_same_token_always_lands_in_the_same_group(conn):
+    # A token drifting between groups between sweeps would make the whole
+    # comparison meaningless while looking perfectly reasonable.
+    s = make_settings(control_pct=30)
+    rows = [refused(f"Tok{i}", "too_old") for i in range(60)]
+    first = {p["token"] for p in paper.pick_control(rows, s)}
+    second = {p["token"] for p in paper.pick_control(list(reversed(rows)), s)}
+    assert first == second
+
+
+def test_safety_refusals_are_never_traded_as_a_control(conn):
+    # Buying a known honeypot for science is not science.
+    s = make_settings(control_pct=100)
+    rows = [refused("Tok1", "honeypot"), refused("Tok2", "wash_trading"),
+            refused("Tok3", "rug_ratio"), refused("Tok4", "liquidity_drained"),
+            refused("Tok5", "abandoned")]
+    assert paper.pick_control(rows, s) == []
+
+
+def test_judgement_refusals_are_eligible(conn):
+    s = make_settings(control_pct=100)
+    rows = [refused("Tok1", "market_cap_small"), refused("Tok2", "too_old"),
+            refused("Tok3", "liquidity_thin"), refused("Tok4", "too_young")]
+    assert len(paper.pick_control(rows, s)) == 4
+
+
+def test_a_control_of_zero_trades_nothing_extra(conn):
+    s = make_settings(control_pct=0)
+    assert paper.pick_control([refused("Tok1", "too_old")], s) == []
+
+
+def test_a_control_entry_is_tagged_in_storage(conn):
+    s = make_settings(control_pct=100)
+    picked = paper.pick_control([refused("Tok1", "too_old")], s)
+    paper.run_entries(conn, s, picked)
+    row = store.row(conn, "SELECT control, control_reason FROM ladders")
+    assert row["control"] == 1
+    assert row["control_reason"] == "too_old"
+
+
+def test_an_ordinary_entry_is_not_tagged(conn):
+    s = make_settings()
+    paper.run_entries(conn, s, [observation()])
+    assert store.row(conn, "SELECT control FROM ladders")["control"] == 0

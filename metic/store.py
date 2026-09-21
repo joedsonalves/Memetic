@@ -140,6 +140,11 @@ CREATE TABLE IF NOT EXISTS ladders (
     abandoned      TEXT NOT NULL DEFAULT '',
     closed_at      INTEGER,
     paper          INTEGER NOT NULL DEFAULT 1,
+    -- 1 when this ladder was opened *despite* the floor, as a control. The
+    -- floor's own question - is it worth anything - cannot be answered from
+    -- trades it allowed, because there are none on the tokens it refused.
+    control        INTEGER NOT NULL DEFAULT 0,
+    control_reason TEXT NOT NULL DEFAULT '',
     UNIQUE (token, day)
 );
 CREATE INDEX IF NOT EXISTS idx_ladders_open
@@ -244,6 +249,35 @@ CREATE TABLE IF NOT EXISTS heartbeat (
 """
 
 
+#: Columns added after a table first shipped. `CREATE TABLE IF NOT EXISTS`
+#: does nothing to a table that already exists, so a schema change is invisible
+#: to any database that predates it - which is every database with real data in
+#: it. sqlite has no "ADD COLUMN IF NOT EXISTS", so each one is attempted and
+#: its "duplicate column" refusal ignored.
+MIGRATIONS = (
+    ("ladders", "control", "INTEGER NOT NULL DEFAULT 0"),
+    ("ladders", "control_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("rungs", "stop_price", "REAL NOT NULL DEFAULT 0"),
+    ("rungs", "gap_pct", "REAL NOT NULL DEFAULT 0"),
+    ("observations", "verdict_code", "TEXT NOT NULL DEFAULT ''"),
+    ("observations", "gap_sec", "REAL"),
+    ("observations", "volume_rate", "REAL"),
+    ("observations", "swaps_rate", "REAL"),
+    ("observations", "buys_rate", "REAL"),
+    ("observations", "sells_rate", "REAL"),
+    ("observations", "buy_share", "REAL"),
+    ("targets", "last_signature", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    for table, column, decl in MIGRATIONS:
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+        except sqlite3.OperationalError:
+            continue        # already there, or the table does not exist here
+
+
 def now() -> int:
     return int(time.time())
 
@@ -267,6 +301,7 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
 
 
