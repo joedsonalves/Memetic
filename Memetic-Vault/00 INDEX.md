@@ -21,7 +21,9 @@ conflate them.**
 - [[The control group verdict]] — the floor is not separating anything
 - [[A one-sided tape is a manufactured move]] — a token that only goes up is being walked up
 - [[The entry filter, stacked and validated]] — +23.8pp out of sample, and what it hides
-- [[Archiving a run]] — where run 1 went, and what to check after a reset
+- [[One ticker, seventeen contracts]] — a farm cloning whatever is trending
+- [[What the moving averages actually say]] — no entry trigger, two exclusions
+- [[Archiving a run]] — where the runs went, and what to check after a reset
 
 ## Decisions
 
@@ -50,6 +52,7 @@ conflate them.**
 - [[The logger killed the bot]]
 - [[The test suite started calling the network]]
 - [[The dashboard went blank twice]]
+- [[The impressive number was how I counted]]
 
 ## Sessions
 
