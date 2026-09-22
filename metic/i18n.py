@@ -465,6 +465,26 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "nao deixar."),
 }
 
+#: The presets. Their `why` is the whole point of a preset button - it is the
+#: claim the button is making - so leaving it in English defeats the reason
+#: the buttons carry it at all.
+PRESETS_PT = {
+    "measured": (
+        "Medida",
+        "Cada limiar aqui foi medido na rodada 1 ou 2, e as partes que nao "
+        "sobreviveram a um teste fora da amostra saem desligadas. O teto de "
+        "liquidez e a peca que demorou mais para eu acreditar: acima de $60k "
+        "um token chegou a +50% apenas 2% das vezes."),
+    "collect": (
+        "Coletar",
+        "Pisos de julgamento abertos, pisos de seguranca intocados. Para "
+        "juntar amostra nao censurada, nao para ganhar dinheiro: um filtro "
+        "estreito produz uma amostra pequena, e amostra pequena e o que este "
+        "projeto nao pode pagar. Espere que perca - e o preco de descobrir "
+        "onde o piso deveria estar."),
+}
+
+
 #: The settings groups, which are headings rather than fields.
 GROUPS_PT = {
     "Capital": "Capital",
@@ -763,6 +783,23 @@ def translate_fields(fields: Iterable[dict], lang: str) -> list[dict]:
         # looked like a rendering glitch rather than a lookup failure.
         field["group"] = GROUPS_PT.get(field.get("group", ""), field.get("group", ""))
     return fields
+
+
+def translate_presets(rows: Iterable[dict], lang: str) -> list[dict]:
+    """Swap a preset's label and its reason, by key.
+
+    An untranslated preset keeps its English, which is the right failure: a
+    new one should appear in English until somebody translates it rather than
+    appearing blank or not appearing at all.
+    """
+    rows = [dict(r) for r in rows]
+    if normalise(lang) == DEFAULT:
+        return rows
+    for row in rows:
+        found = PRESETS_PT.get(row.get("key", ""))
+        if found:
+            row["label"], row["why"] = found
+    return rows
 
 
 def translate_groups(groups: Iterable[str], lang: str) -> list[str]:
