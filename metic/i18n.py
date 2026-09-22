@@ -478,6 +478,83 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "e custar nada, entao e limitado pelo relogio de parede e nao pelo "
         "ciclo - um ciclo dura poucos segundos, e rodar isto naquele relogio "
         "gastaria todo o orcamento de RPC em pesquisa."),
+    "MIMIC_MAX_TARGETS": (
+        "Carteiras seguidas ao mesmo tempo",
+        "Quantos day traders consultar e copiar. Cada um custa uma chamada de "
+        "RPC por passada quando esta quieto, entao subir isto e barato - o "
+        "que de fato governa e por quantas opinioes diferentes a banca se "
+        "espalha. O MemeSol segue uma ou duas e escolhe na mao porque vai "
+        "gastar dinheiro de verdade; aqui e modo papel e o problema e tamanho "
+        "de amostra, entao cinco e um ponto de partida e nao um numero "
+        "pensado."),
+    "MIMIC_AUTO_FOLLOW": (
+        "Seguir os melhores automaticamente",
+        "Promove carteiras perfiladas para a lista sem perguntar. Isto se "
+        "afasta do MemeSol, onde adotar um alvo e sempre um clique, e a "
+        "diferenca e o que esta em jogo: uma lista de cinco carteiras que eu "
+        "escolhi na mao e uma amostra de cinco. DESLIGUE antes que isto opere "
+        "de verdade - ai o botao do painel vira a unica entrada."),
+    "MIMIC_RANK_BY": (
+        "Escolher carteiras por",
+        "edge = quantas vezes ela gira vezes o quao bem o giro tipico vai. "
+        "consistency = taxa de acerto. speed = ciclos por hora. roundtrips = "
+        "contagem crua. realized = total de dolares ganhos, que e a "
+        "classificacao do MemeSol e esta aqui para comparar, nao para usar: "
+        "uma carteira que fez $50.000 num token e perdeu em noventa outros "
+        "lidera essa lista."),
+    "MIMIC_DROP_QUIET_MIN": (
+        "Largar carteira calada por",
+        "Para de seguir uma carteira que nao opera ha esse tempo. Uma lista "
+        "cheia de carteiras que eram day traders semana passada nao produz "
+        "nada e parece perfeitamente saudavel, e o lugar que ela ocupa e "
+        "lugar que uma carteira funcionando nao pode ter. 0 = seguir para "
+        "sempre."),
+    "MIMIC_POLL_SEC": (
+        "Checar as carteiras a cada",
+        "Com que frequencia cada carteira seguida e lida. Este e o tempo de "
+        "reacao da copia, e ele e limitado pelo RPC publico a uns 570ms por "
+        "chamada, entao cinco carteiras a cada 5s e confortavel e vinte a "
+        "cada 1s nao e. O PRD deixa a decisao entre consulta e WebSocket para "
+        "um numero medido e nao para uma discussao - o numero e a idade do "
+        "sinal no painel, e ele e medido seja qual for este ajuste."),
+    "MIMIC_POLL_TRADES": (
+        "Transacoes lidas por checagem",
+        "Quanto voltar quando a carteira andou ocupada desde a ultima olhada. "
+        "As operacoes mais novas sao as unicas que ainda valem copiar, e o "
+        "cursor anda de qualquer jeito, entao um acumulo nunca e relido."),
+    "MIMIC_MIN_TARGET_SOL": (
+        "Ignorar operacoes abaixo de",
+        "Uma transacao do alvo que move menos SOL que isso nao e tratada como "
+        "decisao. Abaixo do piso do chain.py nem chega a ser uma operacao - e "
+        "um resgate, um recibo, um token que ela assinou sem pagar - e acima "
+        "dele isto e um julgamento sobre se uma carteira colocando 0,02 SOL "
+        "em algum lugar esta me dizendo alguma coisa. 0 = usar o piso que "
+        "separa operacao de transferencia, e nada alem."),
+    "MIMIC_MAX_SIGNAL_AGE_SEC": (
+        "Sinal vale por",
+        "Recusa uma compra copiada que ja ficou velha demais. Uma copia "
+        "consistentemente noventa segundos atrasada nao e copia de nada - e "
+        "comprar o que a propria compra da carteira fez com o preco, que e a "
+        "unica operacao garantidamente do lado errado. A idade e gravada em "
+        "toda operacao, recusada ou nao, entao o que este ajuste custa e "
+        "mensuravel. 0 = desligado."),
+    "MIMIC_MAX_OBSERVATION_AGE_SEC": (
+        "Julgar contra olhada de no maximo",
+        "Uma compra copiada e julgada pelo que o screener ja gravou sobre o "
+        "token, e recusada quando esse registro esta velho. Perguntar a GMGN "
+        "na hora custaria duas chamadas e nao uma - `token info` traz "
+        "liquidez e idade mas NAO traz is_honeypot nem rug_ratio, que sao "
+        "outra chamada com um terceiro conjunto de nomes de campo - e poria "
+        "um payload diferente sob um piso medido em linhas de tendencia, o "
+        "que e duas reguas dentro de uma regra. Isto e um limite de verdade: "
+        "olhe `no_recent_look` nas recusas, e se ele dominar, a resposta e um "
+        "screener mais largo e essa contagem e a prova para pagar por ele. "
+        "0 = aceitar olhada de qualquer idade, que e pior do que parece."),
+    "MIMIC_QUEUE_LIMIT": (
+        "Compras copiadas tratadas por passada",
+        "Quantas compras na fila processar de uma vez. A fila drena da mais "
+        "antiga para a mais nova e tudo nela acaba tratado de um jeito ou de "
+        "outro, entao isto so limita quanto trabalho uma passada faz."),
     "MODE": (
         "Modo",
         "manual = operar qualquer coisa que passe no piso. mimetic = copiar "

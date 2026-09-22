@@ -420,6 +420,82 @@ FIELDS: tuple[Field, ...] = (
           "this on that clock would spend the whole RPC budget on research.",
           "s", step=30),
 
+    Field("MIMIC_MAX_TARGETS", "Mimetic", "int", 5, "Wallets followed at once",
+          "How many day traders to poll and copy. Each one costs one RPC call "
+          "per pass when it is quiet, so this is cheap to raise - what it "
+          "really governs is how many different opinions the bankroll is "
+          "spread across. MemeSol follows one or two and picks them by hand "
+          "because it is about to spend real money; this is paper mode and "
+          "its problem is sample size, so five is a starting point rather "
+          "than a considered number.", step=1),
+    Field("MIMIC_AUTO_FOLLOW", "Mimetic", "bool", True, "Follow the best automatically",
+          "Promote profiled wallets into the roster without being asked. This "
+          "is a departure from MemeSol, where adopting a target is always a "
+          "click, and the difference is what is at stake: a roster of five "
+          "wallets I chose by hand is a sample of five. Turn it OFF before "
+          "this ever trades live - then the dashboard's button is the only "
+          "way in."),
+    Field("MIMIC_RANK_BY", "Mimetic", "choice", "edge", "Pick wallets by",
+          "edge = how often it goes round times how well the typical round "
+          "goes. consistency = win rate. speed = round trips per hour. "
+          "roundtrips = raw count. realized = total dollars made, which is "
+          "MemeSol's ranking and is here to be compared against, not used: "
+          "a wallet that made $50,000 on one token and lost on ninety others "
+          "tops it.",
+          choices=("edge", "consistency", "speed", "roundtrips", "realized")),
+    Field("MIMIC_DROP_QUIET_MIN", "Mimetic", "float", 90.0, "Drop a wallet silent for",
+          "Stop following a wallet that has not traded in this long. A roster "
+          "full of wallets that were day traders last week produces nothing "
+          "while looking perfectly healthy, and the room it takes up is room "
+          "a working wallet cannot have. 0 = follow forever.", "min", step=15),
+
+    Field("MIMIC_POLL_SEC", "Mimetic", "float", 5.0, "Check the wallets every",
+          "How often each followed wallet is read. This is the copy's "
+          "reaction time and it is bounded by the public RPC at roughly 570ms "
+          "a call, so five wallets at 5s is comfortable and twenty at 1s is "
+          "not. The PRD leaves polling-versus-WebSocket to be decided on a "
+          "measured number rather than an argument - the number is the signal "
+          "age on the dashboard, and it is measured whatever this is set to.",
+          "s", step=1),
+    Field("MIMIC_POLL_TRADES", "Mimetic", "int", 20, "Transactions read per check",
+          "How far back to read when a wallet has been busy since the last "
+          "look. The newest trades are the only ones still worth copying, and "
+          "the cursor moves regardless, so a backlog is never re-read.",
+          step=5),
+    Field("MIMIC_MIN_TARGET_SOL", "Mimetic", "float", 0.0, "Ignore trades under",
+          "A target's transaction moving less than this much SOL is not "
+          "treated as a decision. Below the floor in chain.py it is not even "
+          "a trade - a claim, a receipt, a token it signed for without paying "
+          "- and above it this is a judgement about whether a wallet putting "
+          "0.02 SOL somewhere is telling me anything. 0 = use the floor that "
+          "separates a trade from a transfer, and nothing more.", "SOL",
+          step=0.01),
+
+    Field("MIMIC_MAX_SIGNAL_AGE_SEC", "Mimetic", "float", 60.0, "Signal usable for",
+          "Refuse a copied buy that has already got this old. A copy that is "
+          "consistently ninety seconds late is not a copy of anything - it is "
+          "buying whatever the wallet's own buy did to the price, which is "
+          "the one trade guaranteed to be on the wrong side. The age is "
+          "recorded on every trade whether or not this refuses it, so what "
+          "this setting costs is measurable. 0 = off.", "s", step=5),
+    Field("MIMIC_MAX_OBSERVATION_AGE_SEC", "Mimetic", "float", 180.0,
+          "Judge against a look no older than",
+          "A copied buy is judged against what the screener already recorded "
+          "about the token, and refused when that record is stale. Asking "
+          "GMGN fresh would cost two calls rather than one - `token info` "
+          "carries liquidity and age but NOT is_honeypot and NOT rug_ratio, "
+          "which are a second call with a third set of field names - and it "
+          "would put a different payload under a floor measured on trending "
+          "rows, which is two rulers inside one rule. This is a real limit: "
+          "watch `no_recent_look` in the refusals, and if it dominates, the "
+          "answer is a wider screener and that count is the evidence for "
+          "paying for one. 0 = accept a look of any age, which is worse than "
+          "it sounds.", "s", step=30),
+    Field("MIMIC_QUEUE_LIMIT", "Mimetic", "int", 50, "Copied buys handled per pass",
+          "How many queued buys to work through at once. The backlog drains "
+          "oldest first and everything in it ends up handled either way, so "
+          "this only bounds how much work one pass does.", step=10),
+
     Field("MODE", "Execution", "choice", "manual", "Mode",
           "manual = trade anything that clears the floor. mimetic = copy the "
           "entries of a day trader found on-chain, with my own exits still "
