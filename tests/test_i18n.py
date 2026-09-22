@@ -185,3 +185,35 @@ def test_the_settings_renderer_survives_an_unknown_group():
     whole page - this dashboard has gone blank three times now."""
     script = script_of(web.PAGE)
     assert "(byGroup[group] || [])" in script
+
+
+# --- the preset buttons --------------------------------------------------
+
+def test_every_preset_has_portuguese():
+    """A preset's `why` is the claim the button is making. Leaving it in
+    English defeats the reason the buttons carry it."""
+    from metic import presets
+    absent = [k for k in presets.PRESETS if k not in i18n.PRESETS_PT]
+    assert not absent, f"presets with no Portuguese yet: {absent}"
+
+
+def test_a_preset_is_translated():
+    from metic import presets
+    rows = i18n.translate_presets(presets.describe(), "pt")
+    measured = next(r for r in rows if r["key"] == "measured")
+    assert measured["label"] == "Medida"
+    assert "teto de liquidez" in measured["why"]
+
+
+def test_an_untranslated_preset_keeps_its_english():
+    rows = i18n.translate_presets(
+        [{"key": "invented", "label": "Invented", "why": "Because."}], "pt")
+    assert rows[0]["label"] == "Invented"
+
+
+def test_translating_presets_does_not_mutate_the_originals():
+    from metic import presets
+    original = presets.describe()
+    before = next(r for r in original if r["key"] == "measured")["label"]
+    i18n.translate_presets(original, "pt")
+    assert next(r for r in original if r["key"] == "measured")["label"] == before

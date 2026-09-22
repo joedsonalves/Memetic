@@ -245,7 +245,7 @@ def state(conn: sqlite3.Connection, lang: str = "en") -> dict:
         },
         "settings": s.as_dict(),
         "lang": lang,
-        "presets": presets.describe(),
+        "presets": i18n.translate_presets(presets.describe(), lang),
         "fields": i18n.translate_fields(settings.describe(), lang),
         "groups": i18n.translate_groups(settings.GROUPS, lang),
         "heartbeat": store.row(conn, "SELECT * FROM heartbeat WHERE id = 1") or {},
