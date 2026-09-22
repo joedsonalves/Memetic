@@ -202,3 +202,127 @@ def test_the_profit_expression_lives_in_one_place():
         source = pathlib.Path(module.__file__).read_text(encoding="utf-8")
         assert "result - stake - fees" not in source
         assert "r.result - r.stake - r.fees" not in source
+
+
+# --- the wallets panel ---------------------------------------------------
+
+WALLET = "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1"
+TOKEN = "EqFG72Z35r8cAV8mKu3UK2L8NUTR1ZNyMr88E4BnwN8Q"
+
+
+def test_the_panel_exists_in_the_page():
+    for anchor in ('id="wallets"', 'id="shortlist"', 'id="wallet-refusals"',
+                   'id="wallet-state"'):
+        assert anchor in web.PAGE, anchor
+
+
+def test_every_wallet_column_is_actually_served():
+    """CLAUDE.md's rule for this machine: the extension times out, so the
+    check is the served HTML plus the new column names in it."""
+    for column in ("Round trips", "Without its best", "Per hour", "Copied"):
+        assert column in web.PAGE, column
+
+
+def test_a_wallets_realised_total_is_shown_beside_it_without_its_best():
+    """One entry can carry a compounded figure entirely, and on a per-wallet
+    board it is worse than usual: a wallet is followed BECAUSE it looked
+    good, and the entry that made it look good is in the same column."""
+    from metic import wallets
+    conn = store.connect(":memory:")
+    try:
+        wallets.see(conn, WALLET, "pool")
+        wallets.profiled(conn, WALLET, {"roundtrips": 9})
+        wallets.follow(conn, WALLET)
+        ladder_id = store.insert(conn, "ladders", {
+            "token": TOKEN, "day": store.today(), "opened_at": store.now(),
+            "opening_stake": 1.0, "next_stake": 1.0,
+            "source": "mimetic", "copied_from": WALLET})
+        for result in (11.0, 0.9, 0.9):
+            store.insert(conn, "rungs", {
+                "ladder_id": ladder_id, "idx": 0, "stake": 1.0,
+                "opened_at": store.now(), "result": result})
+
+        board = {r["address"]: r for r in web.wallet_scoreboard(conn)}[WALLET]
+        assert board["realized"] == pytest.approx(9.8)      # +10, -0.1, -0.1
+        assert board["realized_ex_best"] == pytest.approx(-0.2)
+        assert board["settled"] == 3
+    finally:
+        conn.close()
+
+
+def test_an_open_copy_is_counted_apart_from_a_settled_one():
+    """An open position is a survivor, not a result."""
+    from metic import wallets
+    conn = store.connect(":memory:")
+    try:
+        wallets.see(conn, WALLET, "pool")
+        wallets.follow(conn, WALLET)
+        ladder_id = store.insert(conn, "ladders", {
+            "token": TOKEN, "day": store.today(), "opened_at": store.now(),
+            "opening_stake": 1.0, "next_stake": 1.0,
+            "source": "mimetic", "copied_from": WALLET})
+        store.insert(conn, "rungs", {"ladder_id": ladder_id, "idx": 0,
+                                     "stake": 1.0, "opened_at": store.now()})
+        board = web.wallet_scoreboard(conn)[0]
+        assert board["still_open"] == 1
+        assert board["settled"] == 0
+        assert board["realized"] == 0
+    finally:
+        conn.close()
+
+
+def test_an_ordinary_entry_never_lands_on_a_wallets_scoreboard():
+    conn = store.connect(":memory:")
+    try:
+        ladder_id = store.insert(conn, "ladders", {
+            "token": TOKEN, "day": store.today(), "opened_at": store.now(),
+            "opening_stake": 1.0, "next_stake": 1.0})
+        store.insert(conn, "rungs", {"ladder_id": ladder_id, "idx": 0,
+                                     "stake": 1.0, "opened_at": store.now(),
+                                     "result": 2.0})
+        assert web.wallet_scoreboard(conn) == []
+    finally:
+        conn.close()
+
+
+def test_the_panel_is_built_in_manual_mode_too():
+    """A roster that only appears once the switch is flipped is a roster
+    nobody can look at before flipping it."""
+    conn = store.connect(":memory:")
+    try:
+        state = web.state(conn)
+        assert state["mimetic"]["mode"] == "manual"
+        assert "counts" in state["mimetic"]
+    finally:
+        conn.close()
+
+
+def test_the_tag_chips_carry_memetics_verdict_not_memesols():
+    """paper_hand is a compliment here and diamond_hand is a warning. A
+    dashboard showing the other project's verdicts teaches the wrong thing."""
+    verdicts = {t["tag"]: t["verdict"]
+                for t in web.tags_of("paper_hand,diamond_hand,photon")}
+    assert verdicts == {"paper_hand": "good", "diamond_hand": "bad",
+                        "photon": "neutral"}
+
+
+def test_the_page_parses_in_both_languages():
+    """`node --check` per language, because a translation pass is a quoting
+    mistake waiting to happen and the browser fails silently."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    from metic import i18n
+    for lang in ("en", "pt"):
+        page = i18n.translate_page(web.PAGE, lang)
+        script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False,
+                                         encoding="utf-8") as handle:
+            handle.write(script)
+            path = handle.name
+        try:
+            result = subprocess.run([node, "--check", path],
+                                    capture_output=True, text=True)
+        finally:
+            pathlib.Path(path).unlink(missing_ok=True)
+        assert result.returncode == 0, f"{lang}: {result.stderr}"
