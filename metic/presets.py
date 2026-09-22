@@ -102,8 +102,12 @@ PRESETS: dict[str, dict[str, Any]] = {
             "MAX_HOLD_MIN": 0.0,
             "MAX_QUIET_MIN": 1.0,
             "ABANDON_WHEN_QUIET": True,
-            "MAX_ENTRIES_PER_TOKEN": 0,
-            "MAX_WINS_PER_TOKEN": 7,
+            "MAX_ENTRIES_PER_TOKEN": 15,
+            # 0, not 7. A 7 sat in the settings table for a while because it
+            # had been set by hand, and the preset copied that rather than the
+            # shipped default - so the button claimed a number the bot was not
+            # running. Nothing measured supports either value yet.
+            "MAX_WINS_PER_TOKEN": 0,
             "MAX_LOSSES_PER_TOKEN": 0,
             "DEPTH_CHECK": True,
             "MIN_TRADES_IN_WINDOW": 10,
