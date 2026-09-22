@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import config
-from .depth import BATCH_LIMIT, _post
+from .depth import _post
 from .errors import MeticError
 
 WSOL = "So11111111111111111111111111111111111111112"
@@ -67,6 +67,13 @@ DUST = 1e-9
 #: it is deliberately low: Memetic hunts wallets that trade small and often,
 #: so a threshold set to exclude noise must not also exclude the style.
 MIN_TRADE_SOL = 0.005
+
+#: How many `getTransaction` go in one POST on the WALLET side. `depth.py`
+#: batches 12 against a pool; measured against a wallet's signatures on the
+#: public node, a batch of 5 came back whole and a batch of 12 came back with
+#: 3 results and 9 per-item 429s. Different endpoint, different pressure,
+#: different number - so it is its own constant rather than a shared one.
+WALLET_BATCH = 5
 
 #: Base58, 32 bytes. Not a checksum - it only catches a pasted ticker or a
 #: truncated address before one costs a call.
@@ -111,20 +118,44 @@ def signatures(wallet: str, limit: int = 40, until: str = "") -> list[dict]:
     return _post(config.RPC_URL, body).get("result") or []
 
 
-def transactions(sigs: list[str]) -> list[dict]:
-    """Fetch several transactions in one POST.
+def transactions(sigs: list[str]) -> tuple[list[dict], int]:
+    """Fetch several transactions in one POST. Returns `(read, unread)`.
 
-    Solana's RPC takes a JSON array of calls, and `depth.py` already measured
-    what that buys: 30 `getTransaction` in 0.85s against thirty round trips.
-    A wallet that traded ten times since the last look is one request here,
-    not ten - which is the difference between polling twenty wallets and
-    polling two.
+    Solana's RPC takes a JSON array of calls, and `depth.py` measured what
+    that buys: 30 `getTransaction` in 0.85s against thirty round trips. A
+    wallet that traded ten times since the last look is one request here, not
+    ten - which is the difference between polling twenty wallets and polling
+    two.
+
+    **`unread` is the whole point of the return type.** The public node
+    answers a throttled batch with **HTTP 200** and a per-item error inside
+    it:
+
+        {"jsonrpc": "2.0", "error": {"code": 429,
+         "message": "Too many requests for a specific RPC call"}, "id": 5}
+
+    An item like that has no `result`. Reading it as an empty transaction
+    made a throttled read indistinguishable from a transaction that was not a
+    trade, which made a busy wallet indistinguishable from a quiet one - and
+    the day-trade profile then refused it, permanently, for not trading. That
+    is the one thing `errors.py` exists to prevent, arriving through a door
+    nobody was watching because the HTTP status said everything was fine.
+
+    Measured against the public node on a wallet's signatures: a batch of 5
+    came back whole, a batch of 12 came back with 3 results and 9 of those
+    429s. So the wallet-side batch is smaller than the pool-side one, which
+    was measured on a different endpoint under different pressure.
+
+    A throttled batch **stops the loop** rather than continuing into the next
+    one. Every call sent during a cooldown extends it - the same lesson
+    `gmgn.py` learned about GMGN's limiter, on a different vendor.
     """
     if not sigs:
-        return []
+        return [], 0
     out: list[dict] = []
-    for start in range(0, len(sigs), BATCH_LIMIT):
-        chunk = sigs[start:start + BATCH_LIMIT]
+    done = 0
+    for start in range(0, len(sigs), WALLET_BATCH):
+        chunk = sigs[start:start + WALLET_BATCH]
         batch = [{"jsonrpc": "2.0", "id": i, "method": "getTransaction",
                   "params": [s, {"encoding": "jsonParsed",
                                  "maxSupportedTransactionVersion": 0}]}
@@ -132,13 +163,28 @@ def transactions(sigs: list[str]) -> list[dict]:
         try:
             answer = _post(config.RPC_URL, batch, timeout=45)
         except MeticError:
-            # The public node throttles batches. A window that could not be
-            # read is not a wallet that did nothing, and the caller is told
-            # by the count coming back short rather than by a zero.
-            continue
-        if isinstance(answer, list):
-            out.extend(item.get("result") or {} for item in answer if item)
-    return out
+            break               # the whole batch is unread; say so by stopping
+        if not isinstance(answer, list):
+            break
+
+        refused = False
+        for item in answer:
+            if not isinstance(item, dict):
+                continue
+            if item.get("error"):
+                refused = True
+                continue        # counted as unread, not as "not a trade"
+            result = item.get("result")
+            if result is None:
+                # A signature the node has genuinely dropped - too old for its
+                # history. That is a real answer, and an empty one.
+                done += 1
+                continue
+            out.append(result)
+            done += 1
+        if refused:
+            break
+    return out, len(sigs) - done
 
 
 def parse_trade(tx: dict, wallet: str,
@@ -214,22 +260,31 @@ def parse_trade(tx: dict, wallet: str,
 
 
 def trades_since(wallet: str, since: str = "", limit: int = 40,
-                 min_sol: float = MIN_TRADE_SOL) -> tuple[list[Trade], str]:
-    """Everything the wallet has done since `since`, oldest first, and the
-    newest signature to poll from next time.
+                 min_sol: float = MIN_TRADE_SOL) -> tuple[list[Trade], str, int]:
+    """Everything the wallet has done since `since`, oldest first, the newest
+    signature to poll from next time, and **how many transactions could not
+    be read**.
+
+    That third number is not bookkeeping. A throttled read and a quiet wallet
+    produce the same empty list, and telling them apart is the difference
+    between "this wallet has stopped trading" and "the node would not answer
+    me". One of those is a fact about the wallet.
 
     **The cursor moves even when nothing parsed.** A wallet whose last ten
     transactions were all token transfers would otherwise be re-read forever,
-    and the cost of that is paid every cycle on every wallet.
+    and that cost is paid every cycle on every wallet. It moves on a partial
+    read too - what the caller does about the gap is the caller's decision,
+    and for a copied signal the answer is to let it go, because a trade old
+    enough to have been missed is old enough to be worthless.
     """
     rows = signatures(wallet, limit=limit, until=since)
     if not rows:
-        return [], since
+        return [], since, 0
     newest = rows[0].get("signature") or since
 
     wanted = [r["signature"] for r in rows
               if r.get("signature") and not r.get("err")]
-    found = [parse_trade(tx, wallet, min_sol=min_sol)
-             for tx in transactions(wanted)]
+    fetched, unread = transactions(wanted)
+    found = [parse_trade(tx, wallet, min_sol=min_sol) for tx in fetched]
     trades = sorted((t for t in found if t), key=lambda t: t.at)
-    return trades, newest
+    return trades, newest, unread

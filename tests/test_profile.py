@@ -316,9 +316,9 @@ def test_the_win_rate_floor_is_off_by_default():
 
 # --- profiling one, against a stubbed chain ------------------------------
 
-def stub_chain(monkeypatch, trades, newest="sig-newest"):
+def stub_chain(monkeypatch, trades, newest="sig-newest", unread=0):
     monkeypatch.setattr(hunt.chain, "trades_since",
-                        lambda address, **k: (trades, newest))
+                        lambda address, **k: (trades, newest, unread))
 
 
 def test_profiling_promotes_a_day_trader_and_starts_its_cursor(conn, monkeypatch):
@@ -438,3 +438,52 @@ def test_a_pass_stops_when_the_candidate_pile_is_empty(conn, monkeypatch):
     stub_chain(monkeypatch, busy())
     assert hunt.tick(conn, make_settings(hunt_profile_per_cycle=9,
                                          hunt_interval_sec=0))["profiled"] == 1
+
+
+# --- a partial read decides nothing --------------------------------------
+
+def test_a_throttled_read_does_not_get_a_wallet_refused(conn, monkeypatch):
+    """The public node answers a throttled batch with HTTP 200 and a per-item
+    429 inside it, so a busy wallet comes back looking quiet. Judging that
+    read marks it 'not trading' permanently, on the strength of somebody
+    else's rate limit."""
+    hunt.consider(conn, A, "pool")
+    stub_chain(monkeypatch, busy(n=1), unread=40)
+    result = hunt.profile_one(conn, make_settings(dt_max_unread_share=20))
+    assert result["partial"] == 40
+    assert wallets.get(conn, A)["state"] == "candidate"
+    assert wallets.get(conn, A)["reject_reason"] == ""
+
+
+def test_a_wallet_left_unjudged_still_goes_to_the_back_of_the_queue(conn, monkeypatch):
+    """Otherwise a wallet the node keeps throttling is retried every pass."""
+    for _ in range(9):
+        hunt.consider(conn, A, "pool")
+    hunt.consider(conn, B, "pool")
+    stub_chain(monkeypatch, busy(n=1), unread=40)
+    assert hunt.profile_one(conn, make_settings())["address"] == A
+    assert hunt.profile_one(conn, make_settings())["address"] == B
+
+
+def test_a_small_gap_is_tolerated_and_the_wallet_is_judged(conn, monkeypatch):
+    """A node that dropped one transaction out of forty has not stopped the
+    measurement being a measurement."""
+    hunt.consider(conn, A, "pool")
+    stub_chain(monkeypatch, busy(), unread=1)
+    assert hunt.profile_one(conn, make_settings(dt_max_unread_share=20))["profiled"]
+
+
+def test_the_gap_is_recorded_on_the_profile_that_was_judged(conn, monkeypatch):
+    """What the tolerance cost has to be visible, like every other floor."""
+    hunt.consider(conn, A, "pool")
+    stub_chain(monkeypatch, busy(), unread=1)
+    assert hunt.profile_one(conn, make_settings())["unread"] == 1
+
+
+def test_the_tolerance_can_be_turned_off_which_is_how_this_got_it_wrong(conn, monkeypatch):
+    hunt.consider(conn, A, "pool")
+    stub_chain(monkeypatch, busy(n=1), unread=999)
+    result = hunt.profile_one(conn, make_settings(dt_max_unread_share=0,
+                                                  dt_min_roundtrips=6))
+    assert result.get("rejected")
+    assert wallets.get(conn, A)["state"] == "rejected"

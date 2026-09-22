@@ -125,11 +125,11 @@ def poll(conn: sqlite3.Connection, s: Any) -> dict:
     A wallet that has done nothing costs exactly one `getSignaturesForAddress`
     returning an empty list, which is what makes a roster affordable at all.
     """
-    seen = written = failed = 0
+    seen = written = failed = missed = 0
     for target in wallets.following(conn):
         address = target["address"]
         try:
-            trades, newest = chain.trades_since(
+            trades, newest, unread = chain.trades_since(
                 address, since=wallets.cursor(conn, address),
                 limit=int(s.mimic_poll_trades or 20),
                 min_sol=float(s.mimic_min_target_sol or chain.MIN_TRADE_SOL))
@@ -142,8 +142,16 @@ def poll(conn: sqlite3.Connection, s: Any) -> dict:
         for trade in trades:
             seen += 1
             written += wallets.record(conn, trade, seen_at=at)
+        # The cursor moves even when part of the batch was throttled. Holding
+        # it would re-read the same window every pass and never catch up, and
+        # a copied signal is perishable anyway: by the time a missed trade
+        # could be re-read it is older than the age gate would accept. The
+        # gap is reported rather than hidden, because a poll that is
+        # routinely missing half its reads is a poll that needs a better node.
+        missed += unread
         wallets.set_cursor(conn, address, newest)
-    return {"seen": seen, "new": written, "unreadable": failed}
+    return {"seen": seen, "new": written, "unreadable": failed,
+            "missed": missed}
 
 
 def _recent_look(conn: sqlite3.Connection, token: str, max_age: float) -> dict | None:

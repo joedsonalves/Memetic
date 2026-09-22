@@ -186,29 +186,31 @@ def test_the_cursor_moves_even_when_nothing_parsed(monkeypatch):
     monkeypatch.setattr(chain, "signatures",
                         lambda *a, **k: [{"signature": "newest"},
                                          {"signature": "older"}])
-    monkeypatch.setattr(chain, "transactions", lambda sigs: [])
-    trades, newest = chain.trades_since(WALLET, since="ancient")
+    monkeypatch.setattr(chain, "transactions", lambda sigs: ([], 0))
+    trades, newest, unread = chain.trades_since(WALLET, since="ancient")
     assert trades == []
     assert newest == "newest"
+    assert unread == 0
 
 
 def test_a_quiet_wallet_keeps_its_cursor(monkeypatch):
     monkeypatch.setattr(chain, "signatures", lambda *a, **k: [])
-    trades, newest = chain.trades_since(WALLET, since="known")
+    trades, newest, unread = chain.trades_since(WALLET, since="known")
     assert trades == []
     assert newest == "known"
+    assert unread == 0
 
 
 def test_trades_come_back_oldest_first(monkeypatch):
     monkeypatch.setattr(chain, "signatures",
                         lambda *a, **k: [{"signature": "b"}, {"signature": "a"}])
-    monkeypatch.setattr(chain, "transactions", lambda sigs: [
+    monkeypatch.setattr(chain, "transactions", lambda sigs: ([
         tx(sol_before=10, sol_after=9, post=[balance(WALLET, MINT, 10)],
            signature="b", at=200),
         tx(sol_before=10, sol_after=9, post=[balance(WALLET, MINT, 10)],
            signature="a", at=100),
-    ])
-    trades, _ = chain.trades_since(WALLET)
+    ], 0))
+    trades, _, _ = chain.trades_since(WALLET)
     assert [t.at for t in trades] == [100, 200]
 
 
@@ -219,7 +221,7 @@ def test_a_failed_signature_is_never_fetched(monkeypatch):
     monkeypatch.setattr(chain, "signatures", lambda *a, **k: [
         {"signature": "good"}, {"signature": "bad", "err": {"x": 1}}])
     monkeypatch.setattr(chain, "transactions",
-                        lambda sigs: asked.append(sigs) or [])
+                        lambda sigs: (asked.append(sigs) or [], 0))
     chain.trades_since(WALLET)
     assert asked == [["good"]]
 
@@ -236,31 +238,75 @@ def test_transactions_are_fetched_in_batches(monkeypatch):
         return [{"result": {}} for _ in body]
 
     monkeypatch.setattr(chain, "_post", fake_post)
-    chain.transactions([f"sig{i}" for i in range(chain.BATCH_LIMIT + 3)])
-    assert posts == [chain.BATCH_LIMIT, 3]
+    chain.transactions([f"sig{i}" for i in range(chain.WALLET_BATCH + 3)])
+    assert posts == [chain.WALLET_BATCH, 3]
 
 
-def test_a_throttled_batch_returns_short_rather_than_empty(monkeypatch):
-    """The public node throttles batches. A window that could not be read is
-    not a wallet that did nothing - the count coming back short says so, and
-    a zero would have said the opposite."""
+def test_a_per_item_429_is_unread_not_an_empty_transaction(monkeypatch):
+    """The bug this return type exists for. The public node answers a
+    throttled batch with HTTP 200 and the refusal INSIDE it:
+
+        {"error": {"code": 429, "message": "Too many requests..."}, "id": 5}
+
+    Read as an empty transaction, that made a throttled read
+    indistinguishable from a transaction that was not a trade - and so a busy
+    wallet indistinguishable from a quiet one."""
+    monkeypatch.setattr(chain, "_post", lambda url, body, timeout=30: [
+        {"result": {"blockTime": 1}},
+        {"error": {"code": 429, "message": "Too many requests"}, "id": 1},
+        {"error": {"code": 429, "message": "Too many requests"}, "id": 2},
+    ])
+    read, unread = chain.transactions(["a", "b", "c"])
+    assert len(read) == 1
+    assert unread == 2
+
+
+def test_a_throttled_batch_stops_rather_than_asking_again(monkeypatch):
+    """Every call sent during a cooldown extends it. gmgn.py learned that
+    about GMGN's limiter; this is the same lesson on a different vendor."""
+    posts = {"n": 0}
+
+    def fake_post(url, body, timeout=30):
+        posts["n"] += 1
+        return [{"error": {"code": 429}} for _ in body]
+
+    monkeypatch.setattr(chain, "_post", fake_post)
+    read, unread = chain.transactions([f"sig{i}" for i in range(chain.WALLET_BATCH * 3)])
+    assert read == []
+    assert unread == chain.WALLET_BATCH * 3
+    assert posts["n"] == 1
+
+
+def test_a_transport_failure_is_unread_too(monkeypatch):
     calls = {"n": 0}
 
     def fake_post(url, body, timeout=30):
         calls["n"] += 1
         if calls["n"] == 1:
-            raise chain.MeticError("rpc: HTTP 429")
-        return [{"result": {"blockTime": 1}} for _ in body]
+            return [{"result": {"blockTime": 1}} for _ in body]
+        raise chain.MeticError("rpc: HTTP 429")
 
     monkeypatch.setattr(chain, "_post", fake_post)
-    out = chain.transactions([f"sig{i}" for i in range(chain.BATCH_LIMIT + 2)])
-    assert len(out) == 2
+    read, unread = chain.transactions([f"sig{i}" for i in range(chain.WALLET_BATCH + 2)])
+    assert len(read) == chain.WALLET_BATCH
+    assert unread == 2
+
+
+def test_a_signature_the_node_has_dropped_is_read_not_unread(monkeypatch):
+    """`result: null` on a transaction too old for the node's history is a
+    real answer, and an empty one. Counting it as unread would stall a wallet
+    behind history nobody can fetch."""
+    monkeypatch.setattr(chain, "_post", lambda url, body, timeout=30: [
+        {"result": None, "id": 0}, {"result": {"blockTime": 1}, "id": 1}])
+    read, unread = chain.transactions(["a", "b"])
+    assert len(read) == 1
+    assert unread == 0
 
 
 def test_nothing_to_fetch_costs_no_call(monkeypatch):
     monkeypatch.setattr(chain, "_post",
                         lambda *a, **k: pytest.fail("called the network"))
-    assert chain.transactions([]) == []
+    assert chain.transactions([]) == ([], 0)
 
 
 # --- addresses -----------------------------------------------------------
@@ -312,3 +358,14 @@ def test_buying_a_token_with_usdc_still_reads_as_one_trade():
     assert trade is not None
     assert trade.mint == MINT
     assert trade.side == "buy"
+
+
+def test_a_throttled_read_says_so_rather_than_looking_quiet(monkeypatch):
+    """The whole reason the third value exists. A quiet wallet and a wallet
+    the node refused to describe produce the same empty list."""
+    monkeypatch.setattr(chain, "signatures",
+                        lambda *a, **k: [{"signature": f"s{i}"} for i in range(9)])
+    monkeypatch.setattr(chain, "transactions", lambda sigs: ([], len(sigs)))
+    trades, newest, unread = chain.trades_since(WALLET)
+    assert trades == []
+    assert unread == 9
