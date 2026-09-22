@@ -290,7 +290,6 @@ MIGRATIONS = (
     ("observations", "buy_share", "REAL"),
     ("observations", "dev_hold_rate", "REAL"),
     ("ladders", "max_losses", "INTEGER NOT NULL DEFAULT 0"),
-    ("targets", "last_signature", "TEXT NOT NULL DEFAULT ''"),
 )
 
 #: Tables added after the first release. `MIGRATIONS` adds columns; a whole
@@ -312,6 +311,85 @@ LATER_TABLES = (
     # many contracts have worn it. Without this that is a full scan of the
     # largest table in the database, once per token, every sweep.
     "CREATE INDEX IF NOT EXISTS observations_symbol ON observations (symbol, token)",
+
+    # --- mimetic mode ----------------------------------------------------
+    #
+    # One row per wallet this bot has ever looked at, and its standing. The
+    # same shape as `tokens`: what it is now, not what it did. What it did is
+    # `wallet_trades`, which is append-only.
+    #
+    # A rejected wallet keeps its row and its reason. "What did my filters
+    # cost me" cannot be answered from the wallets that passed, and the
+    # day-trade profile here is as much a guess as the token floor was.
+    """CREATE TABLE IF NOT EXISTS targets (
+        address         TEXT PRIMARY KEY,
+        label           TEXT NOT NULL DEFAULT '',
+        source          TEXT NOT NULL DEFAULT '',   -- pool / memesol / manual
+        state           TEXT NOT NULL DEFAULT 'candidate',
+        reject_reason   TEXT NOT NULL DEFAULT '',
+        tags            TEXT NOT NULL DEFAULT '',   -- GMGN's, comma separated
+        first_seen      INTEGER NOT NULL,
+        last_seen       INTEGER NOT NULL,
+        -- How many times this wallet turned up in a pool we were already
+        -- watching. A wallet that keeps appearing in our own tokens is
+        -- trading our market, which is the thing being looked for.
+        sightings       INTEGER NOT NULL DEFAULT 1,
+
+        -- the chain profile, from `hunt.py`
+        profiled_at     INTEGER,
+        roundtrips      INTEGER NOT NULL DEFAULT 0,
+        median_hold_min REAL NOT NULL DEFAULT 0,
+        trades_per_hour REAL NOT NULL DEFAULT 0,
+        win_rate        REAL NOT NULL DEFAULT 0,
+        median_pct      REAL NOT NULL DEFAULT 0,   -- the typical round trip
+        median_sol      REAL NOT NULL DEFAULT 0,   -- the typical entry size
+        profile_window_h REAL NOT NULL DEFAULT 0,
+
+        -- what GMGN says, for the wallets it knows
+        screened_at     INTEGER,
+        realized_usd    REAL NOT NULL DEFAULT 0,
+        roi             REAL NOT NULL DEFAULT 0,
+        buys            INTEGER NOT NULL DEFAULT 0,
+        sells           INTEGER NOT NULL DEFAULT 0,
+        period          TEXT NOT NULL DEFAULT '',
+
+        -- following
+        following_since INTEGER,
+        last_signature  TEXT NOT NULL DEFAULT '',
+        copied          INTEGER NOT NULL DEFAULT 0,
+        dropped_at      INTEGER
+    )""",
+    "CREATE INDEX IF NOT EXISTS targets_state ON targets (state, last_seen DESC)",
+
+    # Append-only, and the wallet-side twin of `observations`: every trade
+    # read off a watched wallet, copied or not. A record that keeps only the
+    # trades we acted on cannot answer whether the ones we skipped were the
+    # good ones.
+    #
+    # `lag_sec` is how old the trade already was when we saw it. The PRD says
+    # poll-versus-WebSocket gets decided on a measured number rather than an
+    # argument, and this column is that number.
+    """CREATE TABLE IF NOT EXISTS wallet_trades (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        signature      TEXT NOT NULL UNIQUE,
+        address        TEXT NOT NULL,
+        side           TEXT NOT NULL,
+        token          TEXT NOT NULL,
+        symbol         TEXT NOT NULL DEFAULT '',
+        amount         REAL NOT NULL DEFAULT 0,
+        balance_before REAL NOT NULL DEFAULT 0,
+        balance_after  REAL NOT NULL DEFAULT 0,
+        fraction       REAL,
+        sol_delta      REAL NOT NULL DEFAULT 0,
+        at             INTEGER NOT NULL,
+        seen_at        INTEGER NOT NULL,
+        lag_sec        INTEGER NOT NULL DEFAULT 0,
+        handled        INTEGER NOT NULL DEFAULT 0,
+        outcome        TEXT NOT NULL DEFAULT ''   -- copied, or why not
+    )""",
+    "CREATE INDEX IF NOT EXISTS wallet_trades_open ON wallet_trades (handled, at)",
+    "CREATE INDEX IF NOT EXISTS wallet_trades_who ON wallet_trades (address, at DESC)",
+    "CREATE INDEX IF NOT EXISTS wallet_trades_token ON wallet_trades (token, at DESC)",
 )
 
 

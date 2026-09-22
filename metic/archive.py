@@ -30,6 +30,13 @@ The `settings` rows are the opposite: they are the *previous* strategy's
 overrides, and leaving them in place would silently veto every new default the
 code just shipped. Clearing them is how the new floor actually takes effect.
 
+There is a third pile, and `targets` is the only thing in it. A wallet costs
+days of watching to find and nothing at all to keep, so the addresses survive
+a reset - but every *judgement* about them was made by the rule the run just
+ended, so the profile, the state, the refusal and the cursor do not. Each
+wallet goes back on the candidate pile to be measured by whatever rule is
+actually running. See `REMEASURED`.
+
     python -m metic.archive --label before-the-first-strategy
     python -m metic.archive --label whatever --keep-settings
     python -m metic.archive --list
@@ -54,11 +61,40 @@ RUN_TABLES = (
     "rungs", "ladder_events", "ladders",
     "observations", "ticks", "refusals",
     "tokens", "feed_seen", "watchlist", "heartbeat",
+    "wallet_trades",
 )
 
 #: Kept: a pool address does not change, and rebuilding the cache costs a
 #: DexScreener call per token to learn something already known.
 KEPT_TABLES = ("pairs",)
+
+#: Kept, but stripped back to the address. `targets` does not fit either of
+#: the two piles above and putting it in the wrong one is expensive both ways.
+#:
+#: Emptying it throws away days of harvesting: finding a wallet costs a
+#: sighting in a pool we happened to be watching, and that is not something a
+#: call can buy back the way a pool address can.
+#:
+#: Keeping it whole is worse. A run ends because the rule changed, and every
+#: profile in this table was measured under the *old* day-trade rule - so the
+#: new run would start out already following wallets its own rule never
+#: examined, while the dashboard said they were profiled. That is the stored-
+#: settings trap from [[Archiving a run]] wearing a different hat.
+#:
+#: So the addresses and the sighting counts survive, and everything that was
+#: a judgement goes: the profile, the state, the refusal, the cursor. Every
+#: wallet lands back on the candidate pile and is measured again by the rule
+#: that is actually running.
+REMEASURED = {
+    "targets": (
+        "state = 'candidate', reject_reason = '', profiled_at = NULL, "
+        "roundtrips = 0, median_hold_min = 0, trades_per_hour = 0, "
+        "win_rate = 0, median_pct = 0, median_sol = 0, profile_window_h = 0, "
+        "screened_at = NULL, realized_usd = 0, roi = 0, buys = 0, sells = 0, "
+        "period = '', following_since = NULL, last_signature = '', "
+        "copied = 0, dropped_at = NULL"
+    ),
+}
 
 
 def archive_path(label: str = "", at: float | None = None) -> Path:
@@ -72,7 +108,7 @@ def archive_path(label: str = "", at: float | None = None) -> Path:
 def counts(conn: sqlite3.Connection) -> dict[str, int]:
     """How many rows in each table that matters. The proof the copy is whole."""
     out: dict[str, int] = {}
-    for table in RUN_TABLES + KEPT_TABLES:
+    for table in RUN_TABLES + KEPT_TABLES + tuple(REMEASURED):
         try:
             row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
         except sqlite3.OperationalError:
@@ -130,6 +166,16 @@ def reset(conn: sqlite3.Connection, keep_settings: bool = False) -> dict[str, in
         except sqlite3.OperationalError:
             continue
         cleared[table] = before
+    # Kept, but stripped back to the address: the wallets stay, every
+    # judgement made about them under the old rule goes.
+    for table, blanks in REMEASURED.items():
+        try:
+            touched = conn.execute(
+                f"UPDATE {table} SET {blanks}").rowcount
+        except sqlite3.OperationalError:
+            continue
+        cleared[f"{table} (remeasured)"] = touched or 0
+
     if not keep_settings:
         before = conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0]
         conn.execute("DELETE FROM settings")
