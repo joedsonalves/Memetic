@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import config, paper, prices, replay, screen, settings, signals, store, trail, i18n
+from . import config, paper, presets, prices, replay, screen, settings, signals, store, trail, i18n
 from .errors import MeticError
 
 _lock = threading.Lock()
@@ -245,6 +245,7 @@ def state(conn: sqlite3.Connection, lang: str = "en") -> dict:
         },
         "settings": s.as_dict(),
         "lang": lang,
+        "presets": presets.describe(),
         "fields": i18n.translate_fields(settings.describe(), lang),
         "groups": i18n.translate_groups(settings.GROUPS, lang),
         "heartbeat": store.row(conn, "SELECT * FROM heartbeat WHERE id = 1") or {},
@@ -380,6 +381,9 @@ PAGE = r"""<!doctype html>
   <h2>Recent exits</h2>
   <div id="exits"></div>
 
+  <h2>Strategy presets</h2>
+  <div id="presets"></div>
+
   <h2>Settings</h2>
   <div id="settings"></div>
 </div>
@@ -388,6 +392,10 @@ PAGE = r"""<!doctype html>
 <script>
 const $ = (id) => document.getElementById(id);
 let S = null;
+const T = { saved: "Saved:",
+            presetAsk: "Apply this preset? It overwrites the floor and exit settings. Bankroll, stake, safety floors and the control group are never touched.",
+            presetDone: " settings changed",
+            presetSame: "Already set to that" };
 
 const sol = (v, d = 4) => (Number(v) || 0).toFixed(d) + " SOL";
 const pct = (v, d = 2) => v === null || v === undefined ? "-"
@@ -782,7 +790,87 @@ function renderExits() {
     }).join("") + "</tbody></table></div>";
 }
 
+// The page refreshes every six seconds and renderSettings rebuilds the whole
+// form from the server's values. Typing 10 over a 5 and reaching for the save
+// button took longer than that, so the field reverted on the way. Two fixes,
+// and both are needed: the form is not rebuilt while it is being used, and a
+// change saves itself so there is nothing to lose.
+let editing = 0;              // when the last keystroke landed
+const dirty = new Set();      // fields changed but not yet accepted
+
+function busy() {
+  const el = document.activeElement;
+  return dirty.size > 0
+    || (el && el.id && el.id.indexOf("set-") === 0)
+    || (Date.now() - editing) < 4000;
+}
+
+function fieldOf(key) { return S.fields.find(f => f.key === key); }
+
+function valueOf(el, f) {
+  return f.kind === "bool" ? (el.checked ? 1 : 0) : el.value;
+}
+
+// A number field fires `change` on blur, which can be a long time after the
+// last keystroke, so typing also saves on its own after a pause. Anything
+// that saves on every keystroke would write "1" on the way to "10".
+let pending = null;
+function saveOne(key) {
+  const el = $("set-" + key), f = fieldOf(key);
+  if (!el || !f) return;
+  dirty.add(key);
+  clearTimeout(pending);
+  pending = setTimeout(async () => {
+    const body = {};
+    body[key] = valueOf(el, f);
+    try {
+      const r = await post("/api/settings", body);
+      dirty.delete(key);
+      if (r.changed && r.changed.length) {
+        S.settings[key] = valueOf(el, f);
+        toast(T.saved + " " + r.changed.join(", "));
+      }
+    } catch (e) {
+      toast(e.message);
+    }
+  }, 700);
+}
+
+function wireSettings() {
+  S.fields.forEach(f => {
+    const el = $("set-" + f.key);
+    if (!el) return;
+    el.oninput = () => { editing = Date.now(); saveOne(f.key); };
+    el.onchange = () => { editing = Date.now(); saveOne(f.key); };
+  });
+}
+
+// A preset is a claim, so each button carries why its numbers are what they
+// are. None of them writes money, safety or the control group - see
+// presets.PROTECTED for the reasoning.
+function renderPresets() {
+  const rows = S.presets || [];
+  if (!rows.length) { $("presets").innerHTML = ""; return; }
+  $("presets").innerHTML = '<div class="row">'
+    + rows.map(p => '<button onclick="usePreset(&quot;' + esc(p.key)
+        + '&quot;)">' + esc(p.label) + "</button>" + info(p.why)).join(" ")
+    + '</div>';
+}
+
+async function usePreset(name) {
+  if (!confirm(T.presetAsk)) return;
+  try {
+    const r = await post("/api/preset", { name: name });
+    dirty.clear();
+    toast(r.changed.length ? T.saved + " " + r.changed.length + T.presetDone
+                           : T.presetSame);
+    editing = 0;
+    load();
+  } catch (e) { toast(e.message); }
+}
+
 function renderSettings() {
+  if (busy()) return;         // do not pull the form out from under a hand
   const byGroup = {};
   S.fields.forEach(f => (byGroup[f.group] = byGroup[f.group] || []).push(f));
   $("settings").innerHTML = S.groups.map(group =>
@@ -804,7 +892,8 @@ function renderSettings() {
         + info(f.help) + "</label>" + input + "</div>";
     }).join("") + "</form>").join("")
     + '<div class="row" style="margin-top:14px"><button onclick="saveSettings()">save settings</button>'
-    + '<span class="dim">takes effect on the next cycle — no restart</span></div>';
+    + '<span class="dim">saved as you change them — the button is for all at once</span></div>';
+  wireSettings();
 }
 
 async function saveSettings() {
@@ -812,7 +901,8 @@ async function saveSettings() {
   S.fields.forEach(f => { const el = $("set-" + f.key); if (!el) return;
     payload[f.key] = f.kind === "bool" ? (el.checked ? 1 : 0) : el.value; });
   try { const r = await post("/api/settings", payload);
-    toast(r.changed.length ? "Saved: " + r.changed.join(", ") : "Nothing changed"); load(); }
+    dirty.clear();
+    toast(r.changed.length ? T.saved + " " + r.changed.join(", ") : "Nothing changed"); load(); }
   catch (e) { toast(e.message); }
 }
 
@@ -833,7 +923,8 @@ async function load() {
   try {
     S = await (await fetch("/api/state?lang=" + document.documentElement.lang)).json();
     renderMoney(); renderStudy(); renderEntries(); renderLadders();
-    renderTrail(); renderRules(); renderFloor(); renderNoise(); renderRefusals(); renderExits(); renderSettings();
+    renderTrail(); renderRules(); renderFloor(); renderNoise(); renderRefusals(); renderExits();
+    renderPresets(); renderSettings();
   } catch (e) { toast("Could not reach the dashboard: " + e.message); }
 }
 load();
@@ -889,7 +980,10 @@ class Handler(BaseHTTPRequestHandler):
         conn = self.server.conn
         try:
             with _lock:
-                if path == "/api/settings":
+                if path == "/api/preset":
+                    changed = presets.apply(conn, str(payload.get("name", "")))
+                    self._json({"ok": True, "changed": changed})
+                elif path == "/api/settings":
                     self._json({"ok": True, "changed": settings.save(conn, payload)})
                 elif path == "/api/close":
                     s = settings.load(conn)
