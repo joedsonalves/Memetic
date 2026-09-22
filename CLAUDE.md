@@ -31,6 +31,10 @@ mistake that already happened and put a false number on the dashboard.
   even for a one-line change. **Never commit to `main`.**
 - **Nothing that governs money is a constant.** Every threshold is a setting,
   editable live in the dashboard, and `0` means the rule is off.
+- **Import facts from MemeSol, never verdicts.** Its gates refuse "too fast to
+  copy" and "too fast to be hunting big shots", which is a description of
+  what this project wants. Its reject pile is closer to our shortlist than
+  its shortlist is. See `Memetic-Vault/traps/`.
 
 ## Architecture
 
@@ -47,6 +51,11 @@ mistake that already happened and put a false number on the dashboard.
 | `trail.py` | `Trail(entry, pct, peak)`; peak starts at entry so the trail is the stop-loss too |
 | `paper.py` | the engine: `run_entries`, `run_exits`, `run_guards`, `pick_control` |
 | `replay.py` | exit rules scored over recorded paths: `collapse`, `despike`, `switched_pool`, `signature`, `score` |
+| `chain.py` | the **wallet** side of the RPC, where `depth.py` is the pool side. Exact sell fractions from `preTokenBalances` |
+| `tags.py` | what GMGN's wallet tags mean **here**. `paper_hand` is a compliment and `diamond_hand` is not — the reverse of MemeSol |
+| `wallets.py` | the targets and their standing: candidate → profiled → following, or rejected, always with the reason |
+| `hunt.py` | finding our own day traders. Harvest is free (out of `depth.py`'s calls); profiling costs RPC and runs on a slow clock |
+| `mimic.py` | `MODE=mimetic`: a target's buys become entry candidates. The floor still applies and the exits stay ours |
 | `signals.py` | moving averages, volatility, slope — pure functions over ticks |
 | `runner.py` | the cycle |
 | `web.py` | the dashboard, `http.server`, no framework and no build step |
@@ -75,7 +84,7 @@ mistake that already happened and put a false number on the dashboard.
 
 ## Testing
 
-`pytest -q` — 148 tests, about **0.5 seconds**. Every test encodes a real
+`pytest -q` — 483 tests, about **2.5 seconds**. Every test encodes a real
 mistake.
 
 **If the suite takes noticeably longer, it is calling the network.** That has
