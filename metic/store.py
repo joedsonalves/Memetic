@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS observations (
     -- who is playing games with it
     sniper_count      INTEGER,
     bundler_rate      REAL,
+    dev_hold_rate     REAL,                     -- what the launch team holds
     bot_degen_rate    REAL,
     rat_trader_rate   REAL,
     is_wash_trading   INTEGER,
@@ -131,6 +132,7 @@ CREATE TABLE IF NOT EXISTS ladders (
     next_stake     REAL NOT NULL,
     max_rungs      INTEGER NOT NULL DEFAULT 0,
     max_wins       INTEGER NOT NULL DEFAULT 0,
+    max_losses     INTEGER NOT NULL DEFAULT 0,
     trail_pct      REAL NOT NULL DEFAULT 0,
     wins           INTEGER NOT NULL DEFAULT 0,
     losses         INTEGER NOT NULL DEFAULT 0,
@@ -286,6 +288,8 @@ MIGRATIONS = (
     ("observations", "buys_rate", "REAL"),
     ("observations", "sells_rate", "REAL"),
     ("observations", "buy_share", "REAL"),
+    ("observations", "dev_hold_rate", "REAL"),
+    ("ladders", "max_losses", "INTEGER NOT NULL DEFAULT 0"),
     ("targets", "last_signature", "TEXT NOT NULL DEFAULT ''"),
 )
 

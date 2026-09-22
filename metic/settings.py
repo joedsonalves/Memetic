@@ -72,6 +72,17 @@ FIELDS: tuple[Field, ...] = (
           "Only winning entries count. A target rather than a budget - and it "
           "keeps you in a token roughly twice as long at a 50% hit rate. "
           "0 = off.", step=1),
+    Field("MAX_LOSSES_PER_TOKEN", "Ladder", "int", 0, "Max losses",
+          "Give up on a token after this many losing entries, whatever the "
+          "entry or win budget says. 1 means one red and the ladder is done "
+          "- a window of 15 entries ends at the first loss rather than "
+          "running to 15. This is a different kind of limit from the two "
+          "above it: those are budgets a ladder spends, this one ends it on "
+          "evidence. Whether it helps is genuinely open - a losing entry may "
+          "be the token telling you something, or it may be the 5% trail "
+          "firing on ordinary noise, and this database cannot yet tell those "
+          "apart. Ships OFF; turn it on and the control group will answer. "
+          "0 = off, and losses only ever cost a rung.", "losses", step=1),
     Field("LADDER_FLOOR_PCT", "Ladder", "float", 25.0, "Ladder floor",
           "Stop a ladder that has compounded down to this share of its "
           "opening stake. Compounding downward forever is how a bankroll dies "
@@ -209,6 +220,24 @@ FIELDS: tuple[Field, ...] = (
           "0 = off. On these launchpads concentration is the norm, so this is "
           "a flag to weigh rather than an automatic block - which is why it "
           "ships off and gets recorded instead.", step=0.05),
+    Field("MAX_DEV_HOLD_RATE", "Floor", "float", 0.85, "Max held by the launch team",
+          "GMGN's dev_team_hold_rate: the share of supply the people who "
+          "launched it still hold. At 0.9 one wallet can sell the entire "
+          "float into your position, and no stop reaches that - it is a gap, "
+          "not a fall. COSTCO read 0.9136 and SpaceX 0.9280 at the moment "
+          "each was entered, while rug_ratio read 0 for both. rug_ratio is "
+          "reported AFTER the rug; this is reported before it. 0 = off.",
+          "", step=0.05),
+    Field("MIN_LOOKS", "Floor", "int", 2, "Looks before entering",
+          "How many times a token must have been seen before any money goes "
+          "into it. On the FIRST look there is no previous observation to "
+          "measure a rate between, so swaps_rate and buy_share are both "
+          "unknown and every gate reading them passes by default - at "
+          "precisely the moment a token is most dangerous. Measured: entries "
+          "made on a first look cost 3.5x more per entry than the rest "
+          "(-0.087 SOL against -0.025), being 12% of the book and 32% of the "
+          "loss. The cost is one screen interval of delay. 0 = off, and the "
+          "rate gates go blind on every new token.", "looks", step=1),
     Field("SKIP_WASH_TRADING", "Floor", "bool", True, "Skip wash trading",
           "GMGN flags tokens whose volume it believes is manufactured. That "
           "volume is the thing a day trader is trying to trade."),

@@ -18,6 +18,8 @@ PINNED = {
     "MIN_MARKET_CAP_USD": 50_000.0, "MIN_AGE_MIN": 15.0,
     "MAX_AGE_HOURS": 0.0, "MIN_SWAPS_RATE": 0.0,
     "MAX_BUY_SHARE": 0.0, "MIN_BUY_SHARE": 0.0,
+    "MAX_SAME_TICKER": 0.0, "MIN_LOOKS": 0, "MAX_DEV_HOLD_RATE": 0.0,
+    "MAX_TOP10_RATE": 0.0,
 }
 
 
@@ -482,3 +484,85 @@ def test_a_cloned_ticker_is_not_a_safety_refusal():
     the copies are NOT less likely to run, so this exclusion above all others
     has to stay testable."""
     assert not screen.is_safety("cloned_ticker")
+
+
+# --- how COSTCO got through ----------------------------------------------
+#
+# COSTCO and SpaceX were entered two and three minutes after launch. At that
+# moment GMGN reported rug_ratio 0 and is_honeypot 0 for both, and
+# dev_team_hold_rate 0.9136 and 0.9280 - the only field in the payload that
+# described what they were. rug_ratio read 100% later, which is too late.
+
+def costco(**over):
+    """The payload as it actually arrived, the first time we saw it."""
+    row = gmgn_row(symbol="COSTCO", liquidity=45_976.8, market_cap=300_102,
+                   rug_ratio=0.0, is_honeypot=0, top_10_holder_rate=0.9139,
+                   dev_team_hold_rate=0.913584485)
+    row.update(over)
+    return row
+
+
+def test_the_launch_team_holding_everything_is_refused(conn):
+    s = make_settings(max_dev_hold_rate=0.85)
+    verdict = screen.judge(screen.look(conn, costco(), NOW), s,
+                           screen.floor_from(s), conn)
+    assert not verdict.ok
+    assert verdict.code == "dev_holds_it_all"
+    assert verdict.abandon      # one wallet holding the float does not improve
+
+
+def test_that_field_is_read_even_when_rug_ratio_says_zero(conn):
+    """The whole point. rug_ratio is reported after the rug."""
+    obs = screen.look(conn, costco(), NOW)
+    assert obs["rug_ratio"] == 0.0
+    assert obs["is_honeypot"] == 0
+    assert obs["dev_hold_rate"] == pytest.approx(0.913584485)
+
+
+def test_extreme_concentration_is_refused(conn):
+    s = make_settings(max_dev_hold_rate=0.0, max_top10_rate=0.85)
+    assert screen.judge(screen.look(conn, costco(), NOW), s,
+                        screen.floor_from(s), conn).code == "concentrated"
+
+
+def test_ordinary_concentration_still_passes(conn):
+    """Between 0 and 0.5 the measurement is flat. This is a line drawn at the
+    extreme, not a tight one."""
+    s = make_settings(max_top10_rate=0.85)
+    assert screen.judge(screen.look(conn, gmgn_row(top_10_holder_rate=0.31),
+                                    NOW), s, screen.floor_from(s), conn).ok
+
+
+def test_a_token_is_not_bought_on_its_first_look(conn):
+    """No previous observation means no rate to measure between, so
+    swaps_rate and buy_share are unknown and every gate reading them passes
+    by default - at exactly the moment a token is most dangerous."""
+    s = make_settings(min_looks=2)
+    first = screen.look(conn, gmgn_row(), NOW)
+    assert first.get("swaps_rate") is None      # absent: no rate to measure
+    verdict = screen.judge(first, s, screen.floor_from(s), conn)
+    assert not verdict.ok
+    assert verdict.code == "too_new_to_judge"
+    assert not verdict.abandon      # it is new, not bad
+
+
+def test_the_second_look_is_allowed(conn):
+    s = make_settings(min_looks=2)
+    first = screen.look(conn, gmgn_row(), NOW - 60)
+    screen.record(conn, first, screen.judge(first, s, screen.floor_from(s), conn))
+    later = screen.look(conn, gmgn_row(), NOW)
+    assert later["swaps_rate"] is not None
+    assert screen.judge(later, s, screen.floor_from(s), conn).ok
+
+
+def test_waiting_is_not_a_safety_refusal():
+    """A token we have only seen once is unjudged, not unsafe - so the
+    control group still buys a share of them and the delay stays testable."""
+    assert not screen.is_safety("too_new_to_judge")
+    assert screen.is_safety("dev_holds_it_all") is False
+
+
+def test_zero_turns_the_wait_off(conn):
+    s = make_settings(min_looks=0)
+    assert screen.judge(screen.look(conn, gmgn_row(), NOW), s,
+                        screen.floor_from(s), conn).ok
