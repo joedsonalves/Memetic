@@ -273,3 +273,42 @@ def test_a_valid_address_passes():
                                  "0x" + "a" * 40, WALLET.replace("5", "0", 1)])
 def test_a_pasted_ticker_is_not_an_address(bad):
     assert not chain.valid_address(bad)
+
+
+# --- currencies are not positions ----------------------------------------
+
+USDC = chain.USDC
+
+
+def test_usdc_is_a_currency_not_a_position():
+    """Swept back into SOL, a leftover USDC balance was read as selling a
+    token the wallet had never been seen buying - which is the signature of a
+    distributor, and got a genuine scalper refused. WSOL was excluded from
+    the start for the same reason; the stablecoins were not."""
+    assert chain.parse_trade(
+        tx(sol_before=10.0, sol_after=10.05,
+           pre=[balance(WALLET, USDC, 9.0)],
+           post=[balance(WALLET, USDC, 0.0)]),
+        WALLET) is None
+
+
+def test_usdt_is_a_currency_too():
+    assert chain.parse_trade(
+        tx(sol_before=10.0, sol_after=10.05,
+           pre=[balance(WALLET, chain.USDT, 9.0)],
+           post=[balance(WALLET, chain.USDT, 0.0)]),
+        WALLET) is None
+
+
+def test_buying_a_token_with_usdc_still_reads_as_one_trade():
+    """The currency leg is how it was paid for. Counted as a position it
+    would make this look like a two-token swap and be skipped entirely."""
+    trade = chain.parse_trade(
+        tx(sol_before=10.0, sol_after=9.99,
+           pre=[balance(WALLET, USDC, 200.0)],
+           post=[balance(WALLET, USDC, 0.0),
+                 balance(WALLET, MINT, 1_000, index=2)]),
+        WALLET)
+    assert trade is not None
+    assert trade.mint == MINT
+    assert trade.side == "buy"
