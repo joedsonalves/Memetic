@@ -93,10 +93,10 @@ def ladders(conn: sqlite3.Connection, limit: int = 40) -> list[dict]:
 def money(conn: sqlite3.Connection, s: Any) -> dict:
     closed = store.row(
         conn,
-        "SELECT COUNT(*) n, COALESCE(SUM(result - stake - fees), 0) pnl, "
-        "       COALESCE(SUM(fees), 0) fees, "
-        "       COALESCE(SUM(result > stake), 0) wins "
-        "FROM rungs WHERE result IS NOT NULL") or {}
+        f"SELECT COUNT(*) n, COALESCE(SUM{paper.PNL_SQL}, 0) pnl, "
+        f"       COALESCE(SUM(fees), 0) fees, "
+        f"       COALESCE(SUM(result > stake), 0) wins "
+        f"FROM rungs WHERE result IS NOT NULL") or {}
     deployed = paper.deployed(conn)
     # The card used to show the raw setting, which never moves - so the
     # dashboard said 100 SOL while the bot was quietly sizing new ladders
@@ -158,7 +158,7 @@ def floor_study(conn: sqlite3.Connection) -> list[dict]:
         conn,
         "SELECT l.control, l.control_reason, COUNT(*) n, "
         "  AVG((r.result/r.stake - 1) * 100) avg_pct, "
-        "  SUM(r.result - r.stake - r.fees) pnl, "
+        f"  SUM{paper.PNL_SQL_R} pnl, "
         "  SUM(r.result > r.stake) wins, "
         "  MIN((r.result/r.stake - 1) * 100) worst "
         "FROM rungs r JOIN ladders l ON l.id = r.ladder_id "

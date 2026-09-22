@@ -369,6 +369,20 @@ def run_guards(conn: sqlite3.Connection, s: Any, observed: dict[str, dict]) -> l
 
 # --- entering -----------------------------------------------------------
 
+#: Profit on one settled entry, in SQL. **`result` is already net of fees** -
+#: `Ladder.close` stores `returned - fees` - so nothing subtracts them again.
+#:
+#: It is a constant because it was written out by hand in four places across
+#: two files, and two of them had `- fees` on the end. The dashboard then read
+#: +8.09 SOL from one of them beside +4.90 from another, on the same rows, with
+#: the 3.19 of fees sitting in the card between them. An expression that
+#: decides money belongs in one place.
+PNL_SQL = "(result - stake)"
+
+#: The same thing where the rungs table is aliased `r`.
+PNL_SQL_R = "(r.result - r.stake)"
+
+
 def realized_all(conn: sqlite3.Connection) -> float:
     """Realised profit over everything, after fees.
 
@@ -382,8 +396,8 @@ def realized_all(conn: sqlite3.Connection) -> float:
     new ladder was being sized against a bankroll short by the entire fee
     bill, and the gap grows with every trade.
     """
-    row = store.row(conn, "SELECT COALESCE(SUM(result - stake), 0) AS total "
-                          "FROM rungs WHERE result IS NOT NULL")
+    row = store.row(conn, f"SELECT COALESCE(SUM{PNL_SQL}, 0) AS total "
+                          f"FROM rungs WHERE result IS NOT NULL")
     return (row or {}).get("total") or 0.0
 
 
@@ -423,9 +437,9 @@ def realized_today(conn: sqlite3.Connection) -> float:
     the fee a second time.
     """
     row = store.row(conn,
-                    "SELECT COALESCE(SUM(r.result - r.stake), 0) AS total "
-                    "FROM rungs r JOIN ladders l ON l.id = r.ladder_id "
-                    "WHERE r.result IS NOT NULL AND l.day = ?", (store.today(),))
+                    f"SELECT COALESCE(SUM{PNL_SQL_R}, 0) AS total "
+                    f"FROM rungs r JOIN ladders l ON l.id = r.ladder_id "
+                    f"WHERE r.result IS NOT NULL AND l.day = ?", (store.today(),))
     return (row or {}).get("total") or 0.0
 
 

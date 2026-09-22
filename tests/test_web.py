@@ -149,3 +149,56 @@ def test_a_schema_change_reaches_a_database_that_already_exists():
         assert row["control"] == 0
     finally:
         conn.close()
+
+
+# --- one expression, one place -------------------------------------------
+#
+# The same profit arithmetic was written out by hand in four places across two
+# files, and two of them subtracted fees from a `result` that was already net.
+# The dashboard showed +8.09 SOL beside +4.90 on the same rows, with the 3.19
+# of fees sitting in the card between them.
+
+MONEY_TOKEN = "EqFG72Z35r8cAV8mKu3UK2L8NUTR1ZNyMr88E4BnwN8Q"
+
+
+def test_the_money_cards_agree_with_each_other(monkeypatch):
+    from metic import paper, prices
+    from metic.settings import FIELDS, Settings
+
+    values = {f.key: f.default for f in FIELDS}
+    values.update({"BANKROLL_SOL": 100.0, "STAKE_PCT": 1.0, "FEE_PCT": 1.0,
+                   "TRAIL_PCT": 0.0, "TAKE_PROFIT_PCT": 0.0, "STOP_PCT": 0.0,
+                   "BLOWOFF_RATIO": 0.0, "MAX_SAME_TICKER": 0.0})
+    s = Settings(values)
+    monkeypatch.setattr(prices, "fetch", lambda mints: {
+        m: prices.Tick(token=m, price=1.0, at=store.now()) for m in mints})
+    monkeypatch.setattr(paper, "depth_of",
+                        lambda conn, s, token, price=0.0: (True, "stubbed"))
+
+    conn = store.connect(":memory:")
+    try:
+        paper.run_entries(conn, s, [{"token": MONEY_TOKEN, "symbol": "Z",
+                                     "price": 1.0, "liquidity": 20_000,
+                                     "market_cap": 50_000, "age_min": 30,
+                                     "is_honeypot": 0}])
+        rung = store.row(conn, "SELECT r.*, l.id lid FROM rungs r "
+                               "JOIN ladders l ON l.id = r.ladder_id")
+        assert rung, "the test needs an entry to close"
+        paper.close_rung(conn, s, rung, 1.20, "by hand")
+
+        cards = web.money(conn, s)
+        assert cards["fees_all"] > 0, "needs a fee, or this cannot fail"
+        assert cards["realized_today"] == pytest.approx(cards["realized_all"])
+        assert cards["bankroll"] == pytest.approx(100 + cards["realized_all"])
+    finally:
+        conn.close()
+
+
+def test_the_profit_expression_lives_in_one_place():
+    """Four copies is how two of them came to disagree. Any new query that
+    needs it takes the constant from paper."""
+    from metic import paper
+    for module in (web, paper):
+        source = pathlib.Path(module.__file__).read_text(encoding="utf-8")
+        assert "result - stake - fees" not in source
+        assert "r.result - r.stake - r.fees" not in source
