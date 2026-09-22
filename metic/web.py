@@ -24,7 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import config, paper, presets, prices, replay, screen, settings, signals, store, trail, i18n
+from . import (config, i18n, paper, presets, prices, replay, screen,
+               settings, signals, store, tags, trail, wallets)
 from .errors import MeticError
 
 _lock = threading.Lock()
@@ -219,6 +220,79 @@ def noise_study(conn: sqlite3.Connection, s: Any, limit: int = 12) -> list[dict]
     return out
 
 
+def wallet_scoreboard(conn: sqlite3.Connection) -> list[dict]:
+    """What each followed wallet's copies actually paid.
+
+    Beside every wallet's realised total sits the same total **without its
+    single best entry**. That is a rule in this project, not a flourish: one
+    entry can carry a compounded figure entirely, and on a per-wallet board
+    the effect is worse than usual, because a wallet is followed *because* it
+    looked good and the entry that made it look good is in the same column.
+
+    `settled` and `open` are kept apart for the other reason in that list: a
+    rule that has not fired is not being compared, and an open position is a
+    survivor rather than a result.
+    """
+    rows = store.rows(
+        conn,
+        "SELECT l.copied_from AS address, "
+        "       COUNT(*) AS entries, "
+        f"      COALESCE(SUM(CASE WHEN r.result IS NOT NULL THEN {paper.PNL_SQL_R} END), 0) AS realized, "
+        "       COALESCE(MAX(CASE WHEN r.result IS NOT NULL "
+        f"                  THEN {paper.PNL_SQL_R} END), 0) AS best, "
+        "       COALESCE(SUM(r.result IS NULL), 0) AS still_open, "
+        "       COALESCE(SUM(r.result IS NOT NULL), 0) AS settled, "
+        f"      COALESCE(SUM(CASE WHEN r.result IS NOT NULL AND {paper.PNL_SQL_R} > 0 "
+        "                  THEN 1 END), 0) AS wins "
+        "FROM rungs r JOIN ladders l ON l.id = r.ladder_id "
+        "WHERE l.copied_from != '' GROUP BY l.copied_from")
+    for row in rows:
+        row["realized_ex_best"] = round(row["realized"] - row["best"], 9)
+        row["win_rate"] = (row["wins"] / row["settled"]) if row["settled"] else None
+    return rows
+
+
+def mimetic(conn: sqlite3.Connection, s: Any) -> dict:
+    """Everything the wallets panel shows.
+
+    Built whatever the mode is. A roster that only appears once the switch is
+    flipped is a roster nobody can look at before flipping it, and the
+    candidate pile fills up in manual mode too - collecting is free and
+    happens inside the entry check.
+    """
+    scored = {r["address"]: r for r in wallet_scoreboard(conn)}
+    roster = []
+    for target in wallets.following(conn):
+        roster.append({**target, **scored.get(target["address"], {}),
+                       "tags": tags_of(target["tags"])})
+    # Best first here, unlike the polling order, because this is a list to
+    # read rather than a queue to work through.
+    roster.sort(key=lambda t: t.get("realized", 0), reverse=True)
+
+    return {
+        "mode": str(s.mode),
+        "counts": wallets.counts(conn),
+        "following": roster,
+        "shortlist": [{**t, "tags": tags_of(t["tags"])} for t in
+                      wallets.shortlist(conn, limit=20,
+                                        rank_by=str(s.mimic_rank_by or "edge"))
+                      if t["state"] == "profiled"],
+        "rejected": wallets.rejected(conn, limit=20),
+        "lag": wallets.lag(conn, since=store.now() - 86400),
+        "queue": len(wallets.unhandled(conn, side="buy", limit=200)),
+        "rank_by": str(s.mimic_rank_by or "edge"),
+    }
+
+
+def tags_of(raw: str) -> list[dict]:
+    """A wallet's tags with this project's verdict on each, for the tooltip.
+
+    Memetic's table, not MemeSol's: `paper_hand` is a compliment here and
+    `diamond_hand` is a warning, and a dashboard showing the other project's
+    verdicts would be quietly teaching the wrong thing.
+    """
+    return [tags.describe(t) for t in tags.split(raw)][:6]
+
 def state(conn: sqlite3.Connection, lang: str = "en") -> dict:
     s = settings.load(conn)
     lang = i18n.normalise(lang)
@@ -232,6 +306,7 @@ def state(conn: sqlite3.Connection, lang: str = "en") -> dict:
         "rules": replay.score(conn),
         "rule_rows": replay.per_entry(conn)[:14],
         "noise": noise_study(conn, s),
+        "mimetic": mimetic(conn, s),
         "recent_exits": store.rows(
             conn,
             "SELECT r.*, l.symbol, l.token FROM rungs r "
@@ -286,6 +361,16 @@ PAGE = r"""<!doctype html>
   .pill { border-radius:999px; padding:3px 10px; font-size:11px; border:1px solid var(--line); }
   .pill.paper { background:var(--accent-soft); color:var(--accent); border-color:transparent; }
   .pill.live { background:var(--down); color:#fff; border-color:var(--down); }
+  /* A wallet's GMGN tags, coloured by THIS project's reading of them -
+     paper_hand is a compliment here and diamond_hand is a warning, which is
+     the opposite of what MemeSol's table says. */
+  .chip { display:inline-block; border-radius:5px; padding:1px 5px; font-size:10px;
+          border:1px solid var(--line); color:var(--dim); margin-left:3px;
+          cursor:help; vertical-align:middle; }
+  .chip.good { color:var(--up); border-color:var(--up); }
+  .chip.bad { color:var(--down); border-color:var(--down); }
+  a.mono { color:var(--accent); text-decoration:none; }
+  a.mono:hover { text-decoration:underline; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:11px; padding:12px 14px; }
   .card .k { color:var(--dim); font-size:11px; letter-spacing:.06em; text-transform:uppercase; }
@@ -381,6 +466,16 @@ PAGE = r"""<!doctype html>
 
   <h2>Recent exits</h2>
   <div id="exits"></div>
+
+  <h2>Wallets I am following</h2>
+  <div id="wallet-state"></div>
+  <div id="wallets"></div>
+
+  <h2>Profiled and waiting <span class="dim" id="shortlist-rank"></span></h2>
+  <div id="shortlist"></div>
+
+  <h2>What the day-trade profile refused</h2>
+  <div id="wallet-refusals"></div>
 
   <h2>Strategy presets</h2>
   <div id="presets"></div>
@@ -915,6 +1010,134 @@ async function saveSettings() {
   catch (e) { toast(e.message); }
 }
 
+function tagChips(list) {
+  return (list || []).map(t =>
+    '<span class="chip ' + t.verdict + '" title="' + esc(t.text) + '">'
+    + esc(t.tag) + "</span>").join("");
+}
+
+function walletLink(address) {
+  return '<a class="mono" target="_blank" rel="noopener" href="https://gmgn.ai/sol/address/'
+    + esc(address) + '" title="' + esc(address) + '">' + short(address) + "</a>";
+}
+
+function renderWallets() {
+  const m = S.mimetic || {};
+  const c = m.counts || {};
+  const lag = m.lag || {};
+
+  // The head line is the mode, because every number under it means something
+  // different depending on it: in manual mode this panel is a shortlist being
+  // built, and nothing here is being traded.
+  const live = m.mode === "mimetic";
+  $("wallet-state").innerHTML =
+    '<div class="note' + (live ? "" : " bad") + '">'
+    + (live
+       ? "<b>Mimetic mode is on.</b> Entries come from the wallets below. The "
+         + "floor still refuses what it would refuse, and the exits are still "
+         + "mine - a day trader's exit is a signal, not an instruction."
+       : "<b>Mimetic mode is off</b>, so nothing here is being traded. The "
+         + "candidate pile still fills up: collecting wallets costs nothing "
+         + "and happens inside the entry check.")
+    + " Candidates " + (c.candidate || 0) + ", profiled " + (c.profiled || 0)
+    + ", following " + (c.following || 0) + ", rejected " + (c.rejected || 0)
+    + ", dropped " + (c.dropped || 0) + "."
+    + (lag.n
+       ? " Signal age over 24h: median <b>" + lag.median + "s</b>, worst "
+         + lag.worst + "s, over " + lag.n + " trade(s)."
+       : " No copied trade has been read yet, so there is no signal age to "
+         + "report - which is not the same as it being fast.")
+    + (m.queue ? " " + m.queue + " buy(s) waiting to be handled." : "")
+    + "</div>";
+
+  const rows = m.following || [];
+  if (!rows.length) { $("wallets").innerHTML =
+    '<div class="empty">No wallet is being followed. One appears here once a '
+    + 'candidate has been read off the chain and cleared the day-trade '
+    + 'profile.</div>'; return; }
+
+  $("wallets").innerHTML = '<div class="scroll"><table><thead><tr>'
+    + ["Wallet", "Round trips", "Typical", "Hold", "Per hour", "Wins",
+       "Copied", "Realised", "Without its best", ""]
+        .map(h => "<th>" + h + "</th>").join("")
+    + "</tr></thead><tbody>" + rows.map(r => {
+      const realized = r.realized === undefined ? null : r.realized;
+      const exBest = r.realized_ex_best === undefined ? null : r.realized_ex_best;
+      return "<tr>"
+        + "<td>" + walletLink(r.address)
+          + (r.label ? ' <span class="dim">' + esc(r.label) + "</span>" : "")
+          + " " + tagChips(r.tags) + "</td>"
+        + "<td>" + (r.roundtrips || 0) + "</td>"
+        + '<td class="' + sign(r.median_pct) + '">' + pct(r.median_pct, 1) + "</td>"
+        + '<td class="dim">' + (r.median_hold_min || 0).toFixed(0) + " min</td>"
+        + '<td class="dim">' + (r.trades_per_hour || 0).toFixed(1) + "</td>"
+        + '<td class="dim">' + (r.win_rate === null || r.win_rate === undefined
+            ? "-" : (r.win_rate * 100).toFixed(0) + "%") + "</td>"
+        + "<td>" + (r.entries || 0)
+          + (r.still_open ? ' <span class="dim">(' + r.still_open + " open)</span>" : "")
+          + "</td>"
+        + '<td class="' + sign(realized) + '">'
+          + (r.settled ? sol(realized, 3) : '<span class="dim">-</span>') + "</td>"
+        + '<td class="' + sign(exBest) + '">'
+          + (r.settled ? sol(exBest, 3) : '<span class="dim">-</span>') + "</td>"
+        + '<td><button class="ghost" onclick="dropWallet(\'' + esc(r.address)
+          + '\')">drop</button></td>'
+        + "</tr>";
+    }).join("") + "</tbody></table></div>";
+}
+
+function renderShortlist() {
+  const m = S.mimetic || {};
+  const rows = m.shortlist || [];
+  $("shortlist-rank").textContent = m.rank_by ? "ranked by " + m.rank_by : "";
+  if (!rows.length) { $("shortlist").innerHTML =
+    '<div class="empty">Nothing profiled and waiting. Candidates are read off '
+    + 'the chain a couple at a time, on the hunt\'s own slow clock.</div>';
+    return; }
+  $("shortlist").innerHTML = '<div class="scroll"><table><thead><tr>'
+    + ["Wallet", "Seen", "Round trips", "Typical", "Mean", "Without its best",
+       "Hold", "Per hour", ""].map(h => "<th>" + h + "</th>").join("")
+    + "</tr></thead><tbody>" + rows.map(r => "<tr>"
+      + "<td>" + walletLink(r.address) + " " + tagChips(r.tags) + "</td>"
+      + '<td class="dim">' + (r.sightings || 0) + "</td>"
+      + "<td>" + (r.roundtrips || 0) + "</td>"
+      + '<td class="' + sign(r.median_pct) + '">' + pct(r.median_pct, 1) + "</td>"
+      + '<td class="' + sign(r.mean_pct) + '">' + pct(r.mean_pct, 1) + "</td>"
+      // The pair that matters. A mean far above the median, collapsing once
+      // its best round trip is removed, is a swing trader in costume.
+      + '<td class="' + sign(r.mean_pct_ex_best) + '">'
+        + pct(r.mean_pct_ex_best, 1) + "</td>"
+      + '<td class="dim">' + (r.median_hold_min || 0).toFixed(0) + " min</td>"
+      + '<td class="dim">' + (r.trades_per_hour || 0).toFixed(1) + "</td>"
+      + '<td><button class="ghost" onclick="followWallet(\'' + esc(r.address)
+        + '\')">follow</button></td>'
+      + "</tr>").join("") + "</tbody></table></div>";
+}
+
+function renderWalletRefusals() {
+  const rows = (S.mimetic || {}).rejected || [];
+  if (!rows.length) { $("wallet-refusals").innerHTML =
+    '<div class="empty">No wallet refused yet.</div>'; return; }
+  $("wallet-refusals").innerHTML = '<div class="scroll"><table><thead><tr>'
+    + ["Wallet", "Seen", "Round trips", "Hold", "Why"]
+        .map(h => "<th>" + h + "</th>").join("")
+    + "</tr></thead><tbody>" + rows.map(r => "<tr>"
+      + "<td>" + walletLink(r.address) + "</td>"
+      + '<td class="dim">' + (r.sightings || 0) + "</td>"
+      + "<td>" + (r.roundtrips || 0) + "</td>"
+      + '<td class="dim">' + (r.median_hold_min || 0).toFixed(0) + " min</td>"
+      + '<td class="warn">' + esc(r.reject_reason || "") + "</td>"
+      + "</tr>").join("") + "</tbody></table></div>";
+}
+
+async function followWallet(address) {
+  await post("/api/follow", { address: address });
+}
+
+async function dropWallet(address) {
+  await post("/api/drop", { address: address });
+}
+
 async function closeEntry(id) {
   // Worth being exact about what this button does, because the two modes are
   // genuinely different actions wearing one label.
@@ -933,6 +1156,7 @@ async function load() {
     S = await (await fetch("/api/state?lang=" + document.documentElement.lang)).json();
     renderMoney(); renderStudy(); renderEntries(); renderLadders();
     renderTrail(); renderRules(); renderFloor(); renderNoise(); renderRefusals(); renderExits();
+    renderWallets(); renderShortlist(); renderWalletRefusals();
     renderPresets(); renderSettings();
   } catch (e) { toast("Could not reach the dashboard: " + e.message); }
 }
@@ -1006,6 +1230,20 @@ class Handler(BaseHTTPRequestHandler):
                         price = tick.price if tick else row["last_price"]
                         paper.close_rung(conn, s, row, price, "closed by hand")
                         self._json({"ok": True})
+                elif path == "/api/follow":
+                    address = str(payload.get("address", ""))
+                    if wallets.follow(conn, address):
+                        self._json({"ok": True})
+                    else:
+                        # A rejected wallet is not promotable by a click, and
+                        # saying so is better than silently doing nothing:
+                        # only profiling it again can clear a refusal.
+                        self._json({"error": "that wallet is not profiled, or "
+                                             "it was refused"}, 400)
+                elif path == "/api/drop":
+                    wallets.drop(conn, str(payload.get("address", "")),
+                                 "dropped by hand")
+                    self._json({"ok": True})
                 else:
                     self._json({"error": "not found"}, 404)
         except MeticError as exc:

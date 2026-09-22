@@ -711,6 +711,62 @@ PAGE_PT: dict[str, str] = {
     "<h2>Noise against the stop</h2>": "<h2>Ruido contra o stop</h2>",
     "<h2>What the floor refused ": "<h2>O que o piso recusou ",
     "<h2>Recent exits</h2>": "<h2>Saidas recentes</h2>",
+    # the wallets panel
+    "<h2>Wallets I am following</h2>": "<h2>Carteiras que estou seguindo</h2>",
+    "<h2>Profiled and waiting ": "<h2>Perfiladas e esperando ",
+    'm.rank_by ? "ranked by " + m.rank_by : ""':
+        'm.rank_by ? "ordenado por " + m.rank_by : ""',
+    "<h2>What the day-trade profile refused</h2>":
+        "<h2>O que o perfil de day trade recusou</h2>",
+    '"<b>Mimetic mode is on.</b> Entries come from the wallets below. The "':
+        '"<b>O modo mimetico esta ligado.</b> As entradas vem das carteiras abaixo. O "',
+    '+ "floor still refuses what it would refuse, and the exits are still "':
+        '+ "piso continua recusando o que recusaria, e as saidas continuam "',
+    '+ "mine - a day trader\'s exit is a signal, not an instruction."':
+        '+ "minhas - a saida de um day trader e um sinal, nao uma ordem."',
+    ': "<b>Mimetic mode is off</b>, so nothing here is being traded. The "':
+        ': "<b>O modo mimetico esta desligado</b>, entao nada aqui esta sendo operado. A "',
+    '+ "candidate pile still fills up: collecting wallets costs nothing "':
+        '+ "pilha de candidatas continua enchendo: coletar carteiras nao custa nada "',
+    '+ "and happens inside the entry check.")': '+ "e acontece dentro da checagem de entrada.")',
+    '+ " Candidates " + (c.candidate || 0) + ", profiled " + (c.profiled || 0)':
+        '+ " Candidatas " + (c.candidate || 0) + ", perfiladas " + (c.profiled || 0)',
+    '+ ", following " + (c.following || 0) + ", rejected " + (c.rejected || 0)':
+        '+ ", seguindo " + (c.following || 0) + ", recusadas " + (c.rejected || 0)',
+    '+ ", dropped " + (c.dropped || 0) + "."': '+ ", largadas " + (c.dropped || 0) + "."',
+    '? " Signal age over 24h: median <b>" + lag.median + "s</b>, worst "':
+        '? " Idade do sinal em 24h: mediana <b>" + lag.median + "s</b>, pior "',
+    '+ lag.worst + "s, over " + lag.n + " trade(s)."':
+        '+ lag.worst + "s, sobre " + lag.n + " operacao(oes)."',
+    ': " No copied trade has been read yet, so there is no signal age to "':
+        ': " Nenhuma operacao copiada foi lida ainda, entao nao ha idade de sinal a "',
+    '+ "report - which is not the same as it being fast.")':
+        '+ "relatar - o que nao e a mesma coisa que ela ser rapida.")',
+    '+ (m.queue ? " " + m.queue + " buy(s) waiting to be handled." : "")':
+        '+ (m.queue ? " " + m.queue + " compra(s) esperando tratamento." : "")',
+    "'<div class=\"empty\">No wallet is being followed. One appears here once a '":
+        "'<div class=\"empty\">Nenhuma carteira esta sendo seguida. Uma aparece aqui quando uma '",
+    "+ 'candidate has been read off the chain and cleared the day-trade '":
+        "+ 'candidata e lida da cadeia e passa no perfil de '",
+    "+ 'profile.</div>'; return; }": "+ 'day trade.</div>'; return; }",
+    '+ ["Wallet", "Round trips", "Typical", "Hold", "Per hour", "Wins",':
+        '+ ["Carteira", "Ciclos", "Tipico", "Posicao", "Por hora", "Acertos",',
+    '"Copied", "Realised", "Without its best", ""]':
+        '"Copiadas", "Realizado", "Sem a melhor", ""]',
+    "'\\')\">drop</button></td>'": "'\\')\">largar</button></td>'",
+    "'\\')\">follow</button></td>'": "'\\')\">seguir</button></td>'",
+    "'<div class=\"empty\">Nothing profiled and waiting. Candidates are read off '":
+        "'<div class=\"empty\">Nada perfilado e esperando. As candidatas sao lidas da '",
+    "+ 'the chain a couple at a time, on the hunt\\'s own slow clock.</div>';":
+        "+ 'cadeia de duas em duas, no relogio lento da propria caca.</div>';",
+    '+ ["Wallet", "Seen", "Round trips", "Typical", "Mean", "Without its best",':
+        '+ ["Carteira", "Vista", "Ciclos", "Tipico", "Media", "Sem a melhor",',
+    '"Hold", "Per hour", ""].map(h => "<th>" + h + "</th>").join("")':
+        '"Posicao", "Por hora", ""].map(h => "<th>" + h + "</th>").join("")',
+    "'<div class=\"empty\">No wallet refused yet.</div>'; return; }":
+        "'<div class=\"empty\">Nenhuma carteira recusada ainda.</div>'; return; }",
+    '+ ["Wallet", "Seen", "Round trips", "Hold", "Why"]':
+        '+ ["Carteira", "Vista", "Ciclos", "Posicao", "Por que"]',
     "<h2>Settings</h2>": "<h2>Configuracoes</h2>",
     "<h2>Strategy presets</h2>": "<h2>Estrategias prontas</h2>",
     'kind: { floor: "Screener and exits", chart: "Chart analysis" } };':
