@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import config
-from .depth import _post
+from .depth import MAX_TX_VERSION, _post
 from .errors import MeticError
 
 WSOL = "So11111111111111111111111111111111111111112"
@@ -149,6 +149,14 @@ def transactions(sigs: list[str]) -> tuple[list[dict], int]:
     A throttled batch **stops the loop** rather than continuing into the next
     one. Every call sent during a cooldown extends it - the same lesson
     `gmgn.py` learned about GMGN's limiter, on a different vendor.
+
+    **A version 1 transaction was an error item too.** Asked for version 0,
+    the node answers every v1 transaction with `-32015 ... not supported by
+    the requesting client`, so a wallet that signs v1 read as a wallet whose
+    every transaction was throttled - and `trades_since` moves its cursor on a
+    partial read, so those trades were gone for good. MemeSol lost two of its
+    three copied wallets this way for two days. It asks for `MAX_TX_VERSION`
+    now; the parsed v1 shape is the one `parse_trade` already reads.
     """
     if not sigs:
         return [], 0
@@ -158,7 +166,7 @@ def transactions(sigs: list[str]) -> tuple[list[dict], int]:
         chunk = sigs[start:start + WALLET_BATCH]
         batch = [{"jsonrpc": "2.0", "id": i, "method": "getTransaction",
                   "params": [s, {"encoding": "jsonParsed",
-                                 "maxSupportedTransactionVersion": 0}]}
+                                 "maxSupportedTransactionVersion": MAX_TX_VERSION}]}
                  for i, s in enumerate(chunk)]
         try:
             answer = _post(config.RPC_URL, batch, timeout=45)

@@ -369,3 +369,18 @@ def test_a_throttled_read_says_so_rather_than_looking_quiet(monkeypatch):
     trades, newest, unread = chain.trades_since(WALLET)
     assert trades == []
     assert unread == 9
+
+
+def test_the_wallet_reader_asks_for_version_1_transactions(monkeypatch):
+    """Asked for version 0, every v1 transaction comes back as an error item:
+    a wallet that signs v1 looked throttled forever, and its trades were lost
+    when the cursor moved past them."""
+    asked = []
+
+    def fake_post(url, body, timeout=30):
+        asked.extend(call["params"][1]["maxSupportedTransactionVersion"] for call in body)
+        return [{"result": {"blockTime": 1}, "id": i} for i, _ in enumerate(body)]
+
+    monkeypatch.setattr(chain, "_post", fake_post)
+    chain.transactions(["a", "b", "c"])
+    assert asked and min(asked) >= 1
