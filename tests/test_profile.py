@@ -63,7 +63,7 @@ def cycle(token=T1, at=NOW, cost=1.0, back=1.1, minutes=5):
 def test_a_buy_and_a_full_sell_is_one_round_trip():
     done, orphans = hunt.round_trips(cycle())
     assert len(done) == 1
-    assert orphans == 0
+    assert orphans == []
     assert done[0].hold_min == pytest.approx(5.0)
     assert done[0].pct == pytest.approx(10.0)
 
@@ -78,7 +78,7 @@ def test_a_position_still_held_is_not_a_round_trip():
     shown a single completed decision."""
     done, orphans = hunt.round_trips([buy()])
     assert done == []
-    assert orphans == 0
+    assert orphans == []
 
 
 def test_scaling_in_before_selling_is_still_one_cycle():
@@ -144,23 +144,56 @@ def test_a_sell_with_no_buy_under_it_is_counted_separately():
     under it and there was never a buy to copy."""
     done, orphans = hunt.round_trips([sell(at=NOW), sell(token=T2, at=NOW + 60)])
     assert done == []
-    assert orphans == 2
+    assert len(orphans) == 2
 
 
 def test_a_distributor_is_refused_by_name_not_by_accident():
     """It would also fail the round-trip count, but a refusal that says 'too
     few cycles' teaches nothing. This one names what it actually is."""
-    trades = cycle() + [sell(token=T2, at=NOW + 10),
-                        sell(token=T2 + "x", at=NOW + 20),
-                        sell(token=T2 + "y", at=NOW + 30)]
+    trades = cycle(cost=1.0, back=1.1) + [
+        sell(token=T2, at=NOW + 10, sol=4.0),
+        sell(token=T2 + "x", at=NOW + 20, sol=5.0),
+        sell(token=T2 + "y", at=NOW + 30, sol=6.0)]
     measured = hunt.profile(trades, now=NOW + 3600)
     reason = hunt.judge(measured, make_settings(dt_min_roundtrips=0))
     assert "no buy under them" in reason
     assert "not trading" in reason
 
 
+def test_a_dust_sweep_is_not_a_distributor():
+    """The bug this gate had, found by running it against a wallet whose
+    behaviour was already known. A genuine scalper was refused because two of
+    its eight transactions were sweeping leftover dust back into SOL - the
+    same COUNT of unbought sells a distributor makes, and a hundredth of the
+    value. So the share is weighed in SOL."""
+    trades = []
+    for i in range(6):
+        trades += cycle(token=T1 + str(i), at=NOW + i * 600, cost=2.0, back=2.1)
+    # Two tiny sweeps of balances whose buys predate the window entirely.
+    trades += [sell(token=T2, at=NOW + 10, sol=0.05, held=0.03, left=0.0),
+               sell(token=T2 + "x", at=NOW + 20, sol=0.04, held=5.8, left=0.0)]
+
+    measured = hunt.profile(trades, now=NOW + 4 * 3600)
+    assert measured["orphan_sells"] == 2          # still counted, and shown
+    assert measured["orphan_share"] < 0.01        # and weighed at almost nothing
+    assert hunt.judge(measured, make_settings()) == ""
+
+
+def test_the_share_is_of_sol_moved_not_of_transactions():
+    """One large unbought sell beside many small round trips is a distributor
+    wearing a scalper's transaction count."""
+    trades = []
+    for i in range(6):
+        trades += cycle(token=T1 + str(i), at=NOW + i * 600, cost=0.1, back=0.11)
+    trades += [sell(token=T2, at=NOW + 30, sol=90.0)]
+    measured = hunt.profile(trades, now=NOW + 4 * 3600)
+    assert measured["orphan_sells"] == 1
+    assert measured["orphan_share"] > 0.9
+    assert "no buy under them" in hunt.judge(measured, make_settings())
+
+
 def test_the_transfer_gate_can_be_turned_off():
-    trades = [sell(at=NOW)] * 1
+    trades = [sell(at=NOW)]
     measured = hunt.profile(trades, now=NOW + 3600)
     assert "no buy under them" not in hunt.judge(
         measured, make_settings(dt_max_transfer_share=0, dt_min_roundtrips=0,

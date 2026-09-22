@@ -28,6 +28,9 @@ paying. MemeSol's first live sweep read four of those as buys.
 
 **A transaction that moves more than one token is skipped.** Guessing which
 leg was the position is how a copy sells the wrong thing.
+
+**SOL and the stablecoins are currencies, not positions.** A wallet moving
+between them is changing money, not taking a view, and `CURRENCIES` says so.
 """
 
 from __future__ import annotations
@@ -41,7 +44,21 @@ from .depth import BATCH_LIMIT, _post
 from .errors import MeticError
 
 WSOL = "So11111111111111111111111111111111111111112"
+USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+USDT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 LAMPORTS = 1_000_000_000
+
+#: Not positions. These are how a trade is PAID FOR, and a wallet moving
+#: between them is changing currency, not taking a view on anything.
+#:
+#: WSOL was excluded from the start for an obvious reason - counted as a
+#: token it makes every swap look like two, and every swap gets skipped. The
+#: stablecoins were not, and that cost a correct wallet its place: a scalper
+#: sweeping $9 of leftover USDC back into SOL was read as selling a token it
+#: had never been seen buying, which is the signature of a distributor.
+#: Reading the transaction by hand is what found it - the mint on the row was
+#: EPjFWdd5, which is USDC.
+CURRENCIES = frozenset({WSOL, USDC, USDT})
 
 #: Below this a token balance change is dust or a rounding artefact.
 DUST = 1e-9
@@ -151,7 +168,7 @@ def parse_trade(tx: dict, wallet: str,
                 continue
             mint = entry.get("mint")
             amount = (entry.get("uiTokenAmount") or {}).get("uiAmount")
-            if mint and mint != WSOL:
+            if mint and mint not in CURRENCIES:
                 out[mint] = float(amount or 0)
         return out
 

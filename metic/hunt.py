@@ -196,12 +196,18 @@ class _Open:
     proceeds_sol: float = 0.0
 
 
-def round_trips(trades: list[chain.Trade]) -> tuple[list[RoundTrip], int]:
+def round_trips(trades: list[chain.Trade]
+                ) -> tuple[list[RoundTrip], list[chain.Trade]]:
     """Pair a wallet's trades into complete cycles.
 
-    Also returns the number of **sells that never had an opening buy**, which
-    is the most useful thing this function finds and not what it was written
-    for.
+    Also returns the **sells that never had an opening buy**, which is the
+    most useful thing this function finds and not what it was written for.
+
+    They come back as the trades themselves rather than as a count, and that
+    is the whole correction: counted, this gate refused a genuine scalper
+    because two of its eight transactions were sweeping $9 of leftover dust
+    back into SOL. Weighed in SOL it does not, because a distributor's
+    unbought sells ARE its activity while a scalper's are its rounding.
 
     MemeSol's candidate table is full of wallets showing 5 buys against 131
     sells at 700% ROI, and every one of them looks magnificent to a screening
@@ -217,7 +223,7 @@ def round_trips(trades: list[chain.Trade]) -> tuple[list[RoundTrip], int]:
     """
     open_now: dict[str, _Open] = {}
     done: list[RoundTrip] = []
-    orphan_sells = 0
+    orphans: list[chain.Trade] = []
 
     for trade in sorted(trades, key=lambda t: t.at):
         if trade.side == "buy":
@@ -230,7 +236,7 @@ def round_trips(trades: list[chain.Trade]) -> tuple[list[RoundTrip], int]:
 
         position = open_now.get(trade.mint)
         if position is None:
-            orphan_sells += 1        # it sold what it was never seen buying
+            orphans.append(trade)    # it sold what it was never seen buying
             continue
         position.proceeds_sol += trade.sol_size
 
@@ -242,7 +248,7 @@ def round_trips(trades: list[chain.Trade]) -> tuple[list[RoundTrip], int]:
                 proceeds_sol=position.proceeds_sol))
             del open_now[trade.mint]
 
-    return done, orphan_sells
+    return done, orphans
 
 
 def _median(values: list[float]) -> float:
@@ -275,6 +281,12 @@ def profile(trades: list[chain.Trade], window_hours: float = 24.0,
     holds = [r.hold_min for r in done]
     costs = [r.cost_sol for r in done]
 
+    # In SOL, not in transactions. A scalper sweeping leftover dust back into
+    # SOL produces the same COUNT of unbought sells as a distributor dumping
+    # what it was handed, and about a hundredth of the value.
+    orphan_sol = sum(t.sol_size for t in orphans)
+    traded_sol = orphan_sol + sum(costs)
+
     # The span the wallet was actually seen over, not the window asked for. A
     # wallet whose entire visible history is twenty minutes long has not been
     # trading slowly for a day, and dividing by 24 would say that it had.
@@ -286,9 +298,9 @@ def profile(trades: list[chain.Trade], window_hours: float = 24.0,
     return {
         "trades": len(inside),
         "roundtrips": len(done),
-        "orphan_sells": orphans,
-        "orphan_share": (orphans / (orphans + len(done))
-                         if (orphans + len(done)) else 0.0),
+        "orphan_sells": len(orphans),
+        "orphan_sol": round(orphan_sol, 6),
+        "orphan_share": round(orphan_sol / traded_sol, 4) if traded_sol else 0.0,
         "median_hold_min": round(_median(holds), 2),
         "trades_per_hour": round(len(inside) / span_h, 3) if span_h else 0.0,
         "win_rate": (round(sum(1 for r in returns if r > 0) / len(returns), 4)
@@ -313,9 +325,9 @@ def judge(measured: dict, s: Any) -> str:
 
     most = float(s.dt_max_transfer_share or 0)
     if most and measured["orphan_share"] * 100 > most:
-        return (f"{measured['orphan_sells']} of its sells had no buy under "
-                f"them ({measured['orphan_share'] * 100:.0f}%) - it is selling "
-                f"what it was given, not trading")
+        return (f"{measured['orphan_share'] * 100:.0f}% of the SOL it moved "
+                f"came from {measured['orphan_sells']} sell(s) with no buy "
+                f"under them - it is selling what it was given, not trading")
 
     need = int(s.dt_min_roundtrips or 0)
     if need and measured["roundtrips"] < need:
