@@ -15,6 +15,17 @@ size of a bet.
 `CONTROL_PCT` is protected for a different reason: every preset in here is a
 hypothesis, and the control group is the only thing that can tell us a
 hypothesis was wrong.
+
+**There are two kinds, and they do not overlap.** A `floor` preset is what the
+screener's own numbers have to look like, plus how a position is exited. A
+`chart` preset is what the token's own price history has to look like. They
+are separate because they answer different questions and were measured
+separately, and because mixing them means you cannot change one without
+silently changing the other - which is exactly what made the first version of
+this useless: picking a floor reset the chart rules underneath it.
+
+Each preset writes only the keys in its own domain. `DOMAIN` says which is
+which, and a test asserts that no key is in both.
 """
 
 from __future__ import annotations
@@ -40,8 +51,32 @@ PROTECTED = frozenset({
 })
 
 
+#: Which settings each kind of preset owns. A key in neither is written by no
+#: preset at all, which is the safe default for anything added later.
+DOMAIN = {
+    "chart": frozenset({
+        "BLOWOFF_RATIO", "BLOWOFF_SLOPE_PCT", "DEAD_ZONE_VOL_PCT",
+    }),
+    "floor": frozenset({
+        "MIN_LIQUIDITY_USD", "MAX_LIQUIDITY_USD", "MIN_MARKET_CAP_USD",
+        "MIN_AGE_MIN", "MAX_AGE_HOURS", "MIN_SWAPS_RATE",
+        "MAX_BUY_SHARE", "MIN_BUY_SHARE", "MIN_LOOKS",
+        "MAX_DEV_HOLD_RATE", "MAX_TOP10_RATE",
+        "MAX_SAME_TICKER", "SAME_TICKER_WINDOW_MIN",
+        "TRAIL_PCT", "TAKE_PROFIT_PCT", "STOP_PCT", "MAX_HOLD_MIN",
+        "MAX_QUIET_MIN", "ABANDON_WHEN_QUIET",
+        "MAX_ENTRIES_PER_TOKEN", "MAX_WINS_PER_TOKEN", "MAX_LOSSES_PER_TOKEN",
+        "MAX_OPEN_TOKENS", "LADDER_FLOOR_PCT", "RUG_RETURN_PCT",
+        "DEPTH_CHECK", "DEPTH_WINDOW_SEC", "MIN_TRADES_IN_WINDOW",
+        "MIN_MEDIAN_TRADE_USD", "MAX_TINY_SHARE_PCT",
+        "MIN_AVG_TRADE_USD", "MAX_AVG_TRADE_USD",
+    }),
+}
+
+
 PRESETS: dict[str, dict[str, Any]] = {
     "measured": {
+        "kind": "floor",
         "label": "Measured",
         "why": "Every threshold here was measured on run 1 or run 2 and the "
                "parts that did not survive an out-of-sample test ship off. "
@@ -61,9 +96,6 @@ PRESETS: dict[str, dict[str, Any]] = {
             "MAX_TOP10_RATE": 0.85,
             "MAX_SAME_TICKER": 1.0,
             "SAME_TICKER_WINDOW_MIN": 30.0,
-            "BLOWOFF_RATIO": 1.10,
-            "BLOWOFF_SLOPE_PCT": 8.0,
-            "DEAD_ZONE_VOL_PCT": 0.0,
             "TRAIL_PCT": 5.0,
             "TAKE_PROFIT_PCT": 20.0,
             "STOP_PCT": 10.0,
@@ -80,6 +112,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         },
     },
     "collect": {
+        "kind": "floor",
         "label": "Collect",
         "why": "Judgement floors open, safety floors untouched. For gathering "
                "an uncensored sample rather than for making money: a narrow "
@@ -99,9 +132,6 @@ PRESETS: dict[str, dict[str, Any]] = {
             "MAX_DEV_HOLD_RATE": 0.95,
             "MAX_TOP10_RATE": 0.0,
             "MAX_SAME_TICKER": 0.0,
-            "BLOWOFF_RATIO": 0.0,
-            "BLOWOFF_SLOPE_PCT": 0.0,
-            "DEAD_ZONE_VOL_PCT": 0.0,
             "TRAIL_PCT": 5.0,
             "TAKE_PROFIT_PCT": 0.0,
             "STOP_PCT": 0.0,
@@ -115,10 +145,72 @@ PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+PRESETS.update({
+    "blowoff-guard": {
+        "kind": "chart",
+        "label": "Blow-off guard",
+        "why": "The only thing the moving averages said that survived being "
+               "counted one token at a time. A 60s mean 1.10x above the 300s "
+               "one WITH a slope of 8%/min under it is a vertical move with "
+               "nothing beneath it: those moments reach +50% as often as any "
+               "other and then end at -46.7%, half of them collapsing past "
+               "-50%. Worth about +2.0 on the median ending and -1.7 on the "
+               "collapse rate, consistent across 40 token-disjoint splits. "
+               "Small, and not dressed up as more.",
+        "values": {
+            "BLOWOFF_RATIO": 1.10,
+            "BLOWOFF_SLOPE_PCT": 8.0,
+            "DEAD_ZONE_VOL_PCT": 0.0,
+        },
+    },
+    "chart-off": {
+        "kind": "chart",
+        "label": "No chart rules",
+        "why": "Nothing read from the token's own price history. This is the "
+               "honest baseline, not a fallback: searched properly, the "
+               "moving averages found NO entry trigger at all - the best "
+               "combination lifted the median peak by -0.3pp once each token "
+               "counted once, and failed a token-disjoint split. Use this to "
+               "measure what the guard above is actually worth.",
+        "values": {
+            "BLOWOFF_RATIO": 0.0,
+            "BLOWOFF_SLOPE_PCT": 0.0,
+            "DEAD_ZONE_VOL_PCT": 0.0,
+        },
+    },
+    "chart-strict": {
+        "kind": "chart",
+        "label": "Guard and dead zone",
+        "why": "The blow-off guard plus refusing moments where nothing is "
+               "happening - the two means within 3% of each other and the "
+               "last minute ranging under 1%. Those reach a median peak of "
+               "4.6% against 11.6%, and collapse only 8% of the time: they "
+               "are harmless rather than dangerous. Excluding them frees a "
+               "SLOT, not a loss, so it is only worth anything with a cap on "
+               "open tokens set. Without one this costs entries and buys "
+               "nothing.",
+        "values": {
+            "BLOWOFF_RATIO": 1.10,
+            "BLOWOFF_SLOPE_PCT": 8.0,
+            "DEAD_ZONE_VOL_PCT": 1.0,
+        },
+    },
+})
+
+
+def kinds() -> list[str]:
+    """The kinds, in the order the dashboard should show them."""
+    seen = []
+    for preset in PRESETS.values():
+        if preset["kind"] not in seen:
+            seen.append(preset["kind"])
+    return seen
+
+
 def describe() -> list[dict]:
     """What the dashboard needs to draw the buttons."""
-    return [{"key": key, "label": preset["label"], "why": preset["why"],
-             "fields": len(applicable(key))}
+    return [{"key": key, "kind": preset["kind"], "label": preset["label"],
+             "why": preset["why"], "fields": len(applicable(key))}
             for key, preset in PRESETS.items()]
 
 
@@ -132,8 +224,9 @@ def applicable(name: str) -> dict[str, Any]:
     preset = PRESETS.get(name)
     if not preset:
         return {}
+    domain = DOMAIN.get(preset["kind"], frozenset())
     return {k: v for k, v in preset["values"].items()
-            if k not in PROTECTED and k in settings.BY_KEY}
+            if k in domain and k not in PROTECTED and k in settings.BY_KEY}
 
 
 def apply(conn, name: str) -> list[str]:

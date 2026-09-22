@@ -246,6 +246,7 @@ def state(conn: sqlite3.Connection, lang: str = "en") -> dict:
         "settings": s.as_dict(),
         "lang": lang,
         "presets": i18n.translate_presets(presets.describe(), lang),
+        "preset_kinds": presets.kinds(),
         "fields": i18n.translate_fields(settings.describe(), lang),
         "groups": i18n.translate_groups(settings.GROUPS, lang),
         "heartbeat": store.row(conn, "SELECT * FROM heartbeat WHERE id = 1") or {},
@@ -395,7 +396,8 @@ let S = null;
 const T = { saved: "Saved:",
             presetAsk: "Apply this preset? It overwrites the floor and exit settings. Bankroll, stake, safety floors and the control group are never touched.",
             presetDone: " settings changed",
-            presetSame: "Already set to that" };
+            presetSame: "Already set to that",
+            kind: { floor: "Screener and exits", chart: "Chart analysis" } };
 
 const sol = (v, d = 4) => (Number(v) || 0).toFixed(d) + " SOL";
 const pct = (v, d = 2) => v === null || v === undefined ? "-"
@@ -851,10 +853,17 @@ function wireSettings() {
 function renderPresets() {
   const rows = S.presets || [];
   if (!rows.length) { $("presets").innerHTML = ""; return; }
-  $("presets").innerHTML = '<div class="row">'
-    + rows.map(p => '<button onclick="usePreset(&quot;' + esc(p.key)
-        + '&quot;)">' + esc(p.label) + "</button>" + info(p.why)).join(" ")
-    + '</div>';
+  // Two kinds, shown apart, because they answer different questions and
+  // applying one must not disturb the other.
+  const byKind = {};
+  rows.forEach(p => (byKind[p.kind] = byKind[p.kind] || []).push(p));
+  $("presets").innerHTML = (S.preset_kinds || Object.keys(byKind)).map(kind =>
+    '<div class="k dim" style="margin:10px 0 6px;text-transform:uppercase;letter-spacing:.08em">'
+    + esc(T.kind[kind] || kind) + "</div><div class=\"row\">"
+    + (byKind[kind] || []).map(p => '<button onclick="usePreset(&quot;'
+        + esc(p.key) + '&quot;)">' + esc(p.label) + "</button>"
+        + info(p.why)).join(" ")
+    + "</div>").join("");
 }
 
 async function usePreset(name) {
