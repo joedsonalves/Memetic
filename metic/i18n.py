@@ -98,6 +98,18 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "So entradas vencedoras contam. Uma meta em vez de um orcamento - e "
         "mantem voce no token cerca de duas vezes mais tempo com 50% de "
         "acerto. 0 = desligado."),
+    "MAX_LOSSES_PER_TOKEN": (
+        "Maximo de perdas",
+        "Desiste de um token depois deste tanto de entradas perdedoras, "
+        "independente do que os orcamentos de entrada e de ganho digam. 1 "
+        "significa um red e a escada acabou - uma janela de 15 entradas "
+        "termina na primeira perda em vez de ir ate 15. Este limite e de um "
+        "tipo diferente dos dois acima: aqueles sao orcamentos que a escada "
+        "gasta, este encerra por evidencia. Se ajuda e genuinamente aberto - "
+        "uma entrada perdedora pode ser o token te dizendo algo, ou pode ser "
+        "o trailing de 5% disparando em ruido comum, e este banco ainda nao "
+        "consegue separar os dois. Sai DESLIGADO; ligue e o grupo de controle "
+        "responde. 0 = desligado, e perdas so custam um degrau."),
     "LADDER_FLOOR_PCT": (
         "Piso da escada",
         "Para uma escada que composta para baixo ate esta fracao da aposta de "
@@ -252,9 +264,34 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "O teto do proprio rug ratio da GMGN. 0 = nao checar."),
     "MAX_TOP10_RATE": (
         "Concentracao maxima do top 10",
-        "0 = desligado. Nestas launchpads concentracao e a norma, entao isto "
-        "e um sinal a ponderar e nao um bloqueio automatico - por isso sai "
-        "desligado e fica registrado no lugar."),
+        "Nestas launchpads concentracao e a norma, entao isto nao e uma linha "
+        "para tracar apertado - entre 0 e 0,5 a medicao e plana, e por isso "
+        "ficou desligado muito tempo. O EXTREMO e outra coisa: em 0,85 ou "
+        "mais a taxa de desastre mediu 28,6% contra 2,8% do livro inteiro. "
+        "COSTCO e SpaceX marcavam 0,91 enquanto rug_ratio e is_honeypot "
+        "marcavam 0, e este foi o unico campo que os descrevia. E barato - 7 "
+        "de 2.262 entradas, 0,3% do livro. Nao e gerador de lucro; e um modo "
+        "de falha removido. 0 = desligado."),
+    "MAX_DEV_HOLD_RATE": (
+        "Maximo em posse do time do lancamento",
+        "O dev_team_hold_rate da GMGN: a fracao do supply que quem lancou "
+        "ainda segura. Em 0,9 uma carteira consegue vender o float inteiro "
+        "dentro da sua posicao, e nenhum stop alcanca isso - e um salto, nao "
+        "uma queda. COSTCO marcava 0,9136 e SpaceX 0,9280 no momento em que "
+        "cada um foi comprado, enquanto o rug_ratio marcava 0 nos dois. O "
+        "rug_ratio e reportado DEPOIS do rug; este e reportado antes. "
+        "0 = desligado."),
+    "MIN_LOOKS": (
+        "Olhadas antes de entrar",
+        "Quantas vezes um token precisa ter sido visto antes de qualquer "
+        "dinheiro entrar nele. Na PRIMEIRA olhada nao ha observacao anterior "
+        "para medir uma taxa entre, entao swaps_rate e buy_share sao ambos "
+        "desconhecidos e todo portao que os le passa por padrao - exatamente "
+        "no momento em que um token e mais perigoso. Medido: entradas feitas "
+        "na primeira olhada custam 3,5x mais por entrada que o resto (-0,087 "
+        "SOL contra -0,025), sendo 12% do livro e 32% da perda. O custo e um "
+        "intervalo de varredura de atraso. 0 = desligado, e os portoes de "
+        "taxa ficam cegos em todo token novo."),
     "SKIP_WASH_TRADING": (
         "Pular wash trading",
         "A GMGN marca tokens cujo volume ela acredita ser fabricado. Esse "

@@ -209,3 +209,65 @@ def test_the_ladder_total_is_the_sum_of_the_net_results():
     ladder.open(); ladder.close(returned=1.10, fees=0.04)
     assert ladder.realized == pytest.approx(0.06)
     assert ladder.fees_paid == pytest.approx(0.04)
+
+
+# --- giving up on a token after a loss -----------------------------------
+#
+# A budget a ladder spends (max_rungs, max_wins) against a rule that ends it
+# on evidence. Joedson asked for the second kind: a window of 15 entries that
+# stops at the first red.
+
+def test_one_red_ends_the_ladder():
+    ladder = Ladder(token="X", opening_stake=1.0, max_rungs=15, max_losses=1)
+    ladder.open()
+    ladder.close(returned=0.90)
+    assert ladder.losses == 1
+    assert "giving up on this token" in ladder.why_not()
+    assert ladder.stopped
+
+
+def test_a_win_does_not_count_toward_it():
+    ladder = Ladder(token="X", opening_stake=1.0, max_rungs=15, max_losses=1)
+    for _ in range(3):
+        ladder.open()
+        ladder.close(returned=1.20)
+    assert ladder.losses == 0
+    assert ladder.why_not() == ""
+
+
+def test_the_window_still_runs_to_its_budget_when_it_is_off():
+    """0 = off. A loss then costs a rung and nothing more, which is how the
+    ladder has always worked."""
+    ladder = Ladder(token="X", opening_stake=1.0, max_rungs=15, max_losses=0)
+    ladder.open()
+    ladder.close(returned=0.90)
+    assert ladder.losses == 1
+    assert ladder.why_not() == ""
+
+
+def test_a_budget_of_more_than_one_loss_is_allowed():
+    # the stake compounds down after the first loss, so the second entry has
+    # to come back with less than 0.90 to be a loss of its own
+    ladder = Ladder(token="X", opening_stake=1.0, max_rungs=15, max_losses=2,
+                    floor_pct=0)
+    ladder.open(); ladder.close(returned=0.90)
+    assert ladder.losses == 1
+    assert ladder.why_not() == ""
+    ladder.open(); ladder.close(returned=0.50)
+    assert ladder.losses == 2
+    assert "2 losing entries" in ladder.why_not()
+
+
+def test_an_entry_that_only_covered_its_fee_is_not_a_loss():
+    """`won` is `result > stake` and `result` is already net, so an entry that
+    came back level is neither. It must not end the ladder."""
+    ladder = Ladder(token="X", opening_stake=1.0, max_losses=1)
+    ladder.open()
+    ladder.close(returned=1.0, fees=0.0)
+    assert ladder.losses == 0
+    assert ladder.why_not() == ""
+
+
+def test_it_ships_off():
+    from metic.settings import BY_KEY
+    assert BY_KEY["MAX_LOSSES_PER_TOKEN"].default == 0

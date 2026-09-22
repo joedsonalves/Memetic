@@ -105,6 +105,11 @@ class Ladder:
     floor_pct: float = 25.0          # stop if the ladder falls this far
     max_stake: float = 0.0           # 0 = no ceiling on a single rung
     rug_return_pct: float = 50.0     # a rung returning less than this was a rug
+    #: Stop the ladder after this many losing entries. `1` is "one red and we
+    #: are done with this token", which is a different rule from every other
+    #: limit here: `max_rungs` and `max_wins` are budgets a ladder spends,
+    #: this one ends it on evidence. 0 = off, and losses only ever cost a rung.
+    max_losses: int = 0
     rungs: list[Rung] = field(default_factory=list)
     stopped: str = ""                # why the ladder ended, '' while it runs
     abandoned: str = ""              # why this token is off the list for good
@@ -150,7 +155,14 @@ class Ladder:
 
     @property
     def losses(self) -> int:
-        return sum(1 for r in self.rungs if r.closed and not r.won)
+        """Entries that came back with **less** than they took.
+
+        Not `closed and not won`. That counted an entry returning exactly its
+        stake as a loss, which is harmless while a loss only costs a rung and
+        is not harmless at all once one loss can end the ladder: a token that
+        went nowhere would look like a token that went wrong.
+        """
+        return sum(1 for r in self.rungs if r.closed and r.result < r.stake)
 
     @property
     def running(self) -> bool:
@@ -168,6 +180,9 @@ class Ladder:
             return f"all {self.max_rungs} entries used"
         if self.max_wins and self.wins >= self.max_wins:
             return f"{self.wins} wins reached - the target, not the entry count"
+        if self.max_losses and self.losses >= self.max_losses:
+            return (f"{self.losses} losing entr{'y' if self.losses == 1 else 'ies'} "
+                    f"- giving up on this token")
         if self.next_stake <= 0:
             return "nothing left to stake"
         if self.floor_pct and self.opening_stake:

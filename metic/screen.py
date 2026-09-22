@@ -101,6 +101,10 @@ def observe(item: dict, seen_at: int, source: str = "trending") -> dict:
 
         "is_honeypot": _flag(item.get("is_honeypot")),
         "rug_ratio": _num(item.get("rug_ratio")),
+        # What the launch team still holds. On COSTCO it read 0.9136 while
+        # `rug_ratio` read 0 and `is_honeypot` read 0, and it is the only
+        # field in the payload that described what the token actually was.
+        "dev_hold_rate": _num(item.get("dev_team_hold_rate")),
         "renounced_mint": _flag(item.get("renounced_mint")),
         "renounced_freeze": _flag(item.get("renounced_freeze_account")),
         "burn_ratio": _num(item.get("burn_ratio")),
@@ -148,6 +152,28 @@ def judge(observation: dict, s: Any, floor: guard.Floor,
     # samples in 2,560 and does not move the measured lift - so it is here for
     # the mechanism rather than for a number, and the floor under it ships off
     # because its separation does not survive the activity gate.
+    # Nothing that reads a rate can speak on a first look: a rate needs two
+    # observations to measure between. So the floor waits for the second one
+    # rather than letting every rate gate pass by default at the moment a
+    # token is most dangerous. COSTCO and SpaceX both came through here.
+    if conn is not None and s.min_looks:
+        seen = store.row(conn, "SELECT looks FROM tokens WHERE token = ?",
+                         (observation.get("token") or "",))
+        looks = (seen or {}).get("looks", 0) or 0
+        if looks < int(s.min_looks) - 1:
+            return guard.Verdict(
+                False, f"seen {looks + 1} time(s); waiting for "
+                       f"{int(s.min_looks)} before staking anything",
+                code="too_new_to_judge")
+
+    if s.max_dev_hold_rate:
+        dev = observation.get("dev_hold_rate")
+        if dev is not None and float(dev) >= float(s.max_dev_hold_rate):
+            return guard.Verdict(
+                False, f"the launch team still holds {float(dev) * 100:.0f}% "
+                       f"- one wallet can sell the whole float",
+                abandon=True, code="dev_holds_it_all")
+
     if s.min_swaps_rate:
         swaps_rate = observation.get("swaps_rate")
         if swaps_rate is not None and float(swaps_rate) < float(s.min_swaps_rate):
