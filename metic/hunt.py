@@ -372,7 +372,7 @@ def profile_one(conn: sqlite3.Connection, s: Any) -> dict | None:
     wallets.attempted(conn, address)
 
     try:
-        trades, newest = chain.trades_since(
+        trades, newest, unread = chain.trades_since(
             address, limit=int(s.dt_profile_trades or 60))
     except MeticError as exc:
         # A wallet that could not be read is not a wallet that did nothing,
@@ -381,7 +381,19 @@ def profile_one(conn: sqlite3.Connection, s: Any) -> dict | None:
         # tried yet.
         return {"address": address, "unreadable": str(exc)}
 
+    # A partial read is not evidence, and refusing on one is permanent. The
+    # public node answers a throttled batch with HTTP 200 and a per-item 429
+    # inside it, so a busy wallet comes back looking quiet; judging that read
+    # marks it "not trading" forever on the strength of somebody else's rate
+    # limit. It stays a candidate, and the attempt is already counted, which
+    # is what sends it to the back of the queue instead of round again.
+    tolerance = float(s.dt_max_unread_share or 0)
+    asked = len(trades) + unread
+    if tolerance and unread and unread / asked * 100 > tolerance:
+        return {"address": address, "partial": unread, "trades": len(trades)}
+
     measured = profile(trades, window_hours=float(s.dt_window_hours or 24))
+    measured["unread"] = unread
     reason = judge(measured, s)
     if reason:
         wallets.reject(conn, address, reason)
@@ -433,6 +445,8 @@ def tick(conn: sqlite3.Connection, s: Any) -> dict:
         elif result.get("rejected"):
             done["rejected"] += 1
         else:
+            # Unreadable or only partly read. Both mean the same thing here:
+            # nothing was decided, and the wallet is still a candidate.
             done["unreadable"] += 1
         budget -= 1
     return done

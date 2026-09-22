@@ -333,7 +333,7 @@ def test_polling_records_what_a_wallet_did_and_moves_its_cursor(conn, monkeypatc
                         amount=1_000.0, balance_before=0.0, balance_after=1_000.0,
                         fraction=None, sol_delta=-1.0, at=store.now())
     monkeypatch.setattr(mimic.chain, "trades_since",
-                        lambda address, **k: ([trade], "sig-newest"))
+                        lambda address, **k: ([trade], "sig-newest", 0))
     assert mimic.poll(conn, make_settings())["new"] == 1
     assert wallets.cursor(conn, A) == "sig-newest"
 
@@ -349,11 +349,11 @@ def test_one_unreadable_wallet_does_not_cost_the_others_their_turn(conn, monkeyp
     def flaky(address, **k):
         if address == A:
             raise MeticError("rpc: HTTP 429")
-        return [trade], "sig-b"
+        return [trade], "sig-b", 0
 
     monkeypatch.setattr(mimic.chain, "trades_since", flaky)
     result = mimic.poll(conn, make_settings())
-    assert result == {"seen": 1, "new": 1, "unreadable": 1}
+    assert result == {"seen": 1, "new": 1, "unreadable": 1, "missed": 0}
     # And the failed wallet's cursor stays put, so nothing is skipped.
     assert wallets.cursor(conn, A) == ""
 
@@ -364,7 +364,7 @@ def test_the_same_trade_read_twice_is_recorded_once(conn, monkeypatch):
                         amount=1.0, balance_before=0.0, balance_after=1.0,
                         fraction=None, sol_delta=-1.0, at=store.now())
     monkeypatch.setattr(mimic.chain, "trades_since",
-                        lambda address, **k: ([trade], "sig-9"))
+                        lambda address, **k: ([trade], "sig-9", 0))
     mimic.poll(conn, make_settings())
     assert mimic.poll(conn, make_settings())["new"] == 0
 
@@ -427,3 +427,23 @@ def test_a_copied_position_is_not_held_because_the_target_still_holds(conn, monk
     paper.run_exits(conn, s)
     assert store.row(conn, "SELECT COUNT(*) n FROM rungs "
                            "WHERE result IS NOT NULL")["n"] == 1
+
+
+def test_a_poll_that_missed_reads_reports_the_gap(conn, monkeypatch):
+    """A poll routinely missing half its reads is a poll that needs a better
+    node, and that is only knowable if the number is carried out."""
+    following(conn)
+    monkeypatch.setattr(mimic.chain, "trades_since",
+                        lambda address, **k: ([], "sig-newest", 7))
+    assert mimic.poll(conn, make_settings())["missed"] == 7
+
+
+def test_the_cursor_moves_even_on_a_partial_read(conn, monkeypatch):
+    """Holding it would re-read the same window every pass and never catch
+    up, and a copied signal is perishable: by the time a missed trade could
+    be re-read it is older than the age gate would accept."""
+    following(conn)
+    monkeypatch.setattr(mimic.chain, "trades_since",
+                        lambda address, **k: ([], "sig-newest", 7))
+    mimic.poll(conn, make_settings())
+    assert wallets.cursor(conn, A) == "sig-newest"

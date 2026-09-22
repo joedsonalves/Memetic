@@ -415,6 +415,15 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "e o custo: uma chamada para a lista mais uma a cada doze transacoes, "
         "entao 60 da umas seis chamadas e alguns segundos no no publico. Mais "
         "e uma medicao melhor e uma caca mais lenta."),
+    "DT_MAX_UNREAD_SHARE": (
+        "Julgar leitura que perdeu no maximo",
+        "Recusa DECIDIR sobre uma carteira quando essa fracao das transacoes "
+        "dela nao pode ser lida, e a deixa como candidata para outra passada. "
+        "O no publico responde um lote estrangulado com HTTP 200 e um 429 por "
+        "item dentro dele, entao uma carteira movimentada volta parecendo "
+        "parada - e julgar essa leitura a marca como 'nao opera' para sempre, "
+        "por causa do limite de taxa de outra pessoa. 0 = julgar o que veio, "
+        "que foi como isto errou."),
     "DT_MIN_ROUNDTRIPS": (
         "Ciclos completos no minimo",
         "Uma compra a partir do nada, seguida de vender tudo de novo. A "

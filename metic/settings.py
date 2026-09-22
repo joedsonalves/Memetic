@@ -361,6 +361,16 @@ FIELDS: tuple[Field, ...] = (
           "transactions, so 60 is about six calls and a few seconds on the "
           "public node. More is a better measurement and a slower hunt.",
           step=12),
+    Field("DT_MAX_UNREAD_SHARE", "Mimetic", "float", 20.0,
+          "Judge a read missing at most",
+          "Refuse to DECIDE about a wallet when this share of its "
+          "transactions could not be read, and leave it a candidate for "
+          "another pass. The public node answers a throttled batch with HTTP "
+          "200 and a per-item 429 inside it, so a busy wallet comes back "
+          "looking quiet - and judging that read marks it 'not trading' "
+          "permanently, on the strength of somebody else's rate limit. "
+          "0 = judge whatever came back, which is how this got it wrong.",
+          "%", step=5),
     Field("DT_MIN_ROUNDTRIPS", "Mimetic", "int", 6, "Complete round trips at least",
           "A buy into nothing, followed by selling it all again. The PRD's "
           "definition of a day trader starts here, and it is the gate that "
