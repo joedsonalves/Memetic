@@ -304,6 +304,12 @@ MIGRATIONS = (
     # unreadable wallet would have been retried forever, every pass, ahead of
     # every wallet nobody had tried yet.
     ("targets", "profile_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    # Which mode opened this ladder, and behind whom. MODE is a switch and a
+    # run holds one strategy, so this is not here to keep two apart inside
+    # one database - it is here because a wallet cannot be scored on its
+    # copies without knowing which entries were its.
+    ("ladders", "source", "TEXT NOT NULL DEFAULT 'floor'"),
+    ("ladders", "copied_from", "TEXT NOT NULL DEFAULT ''"),
 )
 
 #: Tables added after the first release. `MIGRATIONS` adds columns; a whole

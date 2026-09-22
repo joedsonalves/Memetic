@@ -108,8 +108,11 @@ def ensure_ladder(conn: sqlite3.Connection, s: Any, observation: dict,
     if opening <= 0:
         return None
 
+    copied_from = observation.get("_mimic") or ""
     ladder_id = store.insert(conn, "ladders", {
         "control": 1 if control else 0, "control_reason": control[:120],
+        "source": "mimetic" if copied_from else "floor",
+        "copied_from": copied_from,
         "token": token, "symbol": observation.get("symbol") or "",
         "day": store.today(), "opened_at": store.now(),
         "opening_stake": round(opening, 9), "next_stake": round(opening, 9),

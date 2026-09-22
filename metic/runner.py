@@ -23,8 +23,8 @@ import sys
 import time
 from typing import Any
 
-from . import (config, gmgn, hunt, paper, prices, screen, settings, store,
-               watch)
+from . import (config, gmgn, hunt, mimic, paper, prices, screen, settings,
+               store, wallets, watch)
 from .errors import MeticError, RateLimited
 
 #: In-process scheduling, not history - the database has no business knowing
@@ -75,6 +75,41 @@ def due(kind: str, every: float, now: float, force: bool = False) -> bool:
     return False
 
 
+def run_mimic(conn: sqlite3.Connection, s: Any) -> list[str]:
+    """One mimetic pass: keep the roster, read it, copy what it allows.
+
+    In this order because each step feeds the next, and because dropping a
+    dead wallet before promoting a live one is what stops the roster filling
+    up with last week's day traders.
+    """
+    lines: list[str] = []
+
+    for address in mimic.drop_the_quiet(conn, s):
+        lines.append(f"mimic  dropped {address[:8]} - it went quiet")
+    started = mimic.follow_the_best(conn, s)
+    if started:
+        lines.append(f"mimic  following {len(started)} new wallet(s): "
+                     + ", ".join(a[:8] for a in started))
+
+    read = mimic.poll(conn, s)
+    if read["new"]:
+        lines.append(f"mimic  {read['new']} new trade(s) from "
+                     f"{len(wallets.following(conn))} wallet(s)")
+    if read["unreadable"]:
+        lines.append(f"mimic  {read['unreadable']} wallet(s) could not be read")
+
+    passed, refused = mimic.candidates(conn, s)
+    # The control group asks what manual mode cannot: does our floor add
+    # anything on top of a wallet that already wins?
+    control = paper.pick_control(refused, s)
+    for line in paper.run_entries(conn, s, passed + control):
+        lines.append(f"copy   {line}")
+    if control:
+        lines.append(f"control {len(control)} refused copy(ies) traded "
+                     f"as a control")
+    return lines
+
+
 def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
     s = settings.load(conn)
     error = ""
@@ -101,14 +136,21 @@ def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
             for line in paper.run_guards(conn, s, observed):
                 log(f"  guard  {line}")
 
-            # The control group: a share of what the floor refused, traded
-            # anyway and tagged, because a filter cannot be judged from the
-            # trades it allowed.
-            control = paper.pick_control(sweep.get("refused_tokens", []), s)
-            for line in paper.run_entries(conn, s, candidates + control):
-                log(f"  entry  {line}")
-            if control:
-                log(f"  control {len(control)} refused token(s) traded as a control")
+            # In mimetic mode the screener still runs - it is what records
+            # the observations, re-checks every open ladder's liquidity and
+            # feeds the watchlist - but its candidates are not entered. The
+            # wallets decide what to buy; the sweep only decides whether they
+            # were allowed to.
+            if str(s.mode) != "mimetic":
+                # The control group: a share of what the floor refused,
+                # traded anyway and tagged, because a filter cannot be judged
+                # from the trades it allowed.
+                control = paper.pick_control(sweep.get("refused_tokens", []), s)
+                for line in paper.run_entries(conn, s, candidates + control):
+                    log(f"  entry  {line}")
+                if control:
+                    log(f"  control {len(control)} refused token(s) traded "
+                        f"as a control")
 
             # Everything else the floor refused is watched rather than bought:
             # the price is recorded for half an hour so the refusal can be
@@ -118,7 +160,16 @@ def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
             if enrolled:
                 log(f"  watch  {len(enrolled)} refused token(s) enrolled")
 
-        # 3. The hunt, on its own slow clock and wrapped for the same reason
+        # 3. Mimetic mode, on the fast clock. A copied entry is the one thing
+        #    here as perishable as an exit: the wallet's buy has already
+        #    happened, and every second between it and ours is a second of
+        #    the move we are paying for rather than riding.
+        if str(s.mode) == "mimetic" and due(
+                "mimic", float(s.mimic_poll_sec or 5), now, force):
+            for line in run_mimic(conn, s):
+                log(f"  {line}")
+
+        # 4. The hunt, on its own slow clock and wrapped for the same reason
         #    as the watchlist: finding somebody new to copy is never urgent,
         #    and it must never be why an exit is late. The collecting half is
         #    free and happens inside the entry check; this is the half that
@@ -132,7 +183,7 @@ def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
         except MeticError as exc:
             log(f"  hunt   skipped: {exc}")
 
-        # 4. The watchlist, on its own slow clock. Wrapped, because a research
+        # 5. The watchlist, on its own slow clock. Wrapped, because a research
         #    feature must never be the reason an exit is late.
         if due("watch", float(s.watch_sec or 10), now, force):
             try:
@@ -142,7 +193,7 @@ def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
             except MeticError as exc:
                 log(f"  watch  skipped: {exc}")
 
-        # 5. Housekeeping, rarely. The tick table grows by millions a day.
+        # 6. Housekeeping, rarely. The tick table grows by millions a day.
         if due("prune", 3600, now, force) and s.tick_keep_days:
             dropped = prices.prune(conn, int(s.tick_keep_days))
             if dropped:
