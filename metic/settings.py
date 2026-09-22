@@ -216,10 +216,16 @@ FIELDS: tuple[Field, ...] = (
           "0 = off. Here for when the data says freshness matters.", "h", step=1),
     Field("MAX_RUG_RATIO", "Floor", "float", 0.5, "Max rug ratio",
           "GMGN's own rug ratio ceiling. 0 = do not check.", step=0.05),
-    Field("MAX_TOP10_RATE", "Floor", "float", 0.0, "Max top-10 concentration",
-          "0 = off. On these launchpads concentration is the norm, so this is "
-          "a flag to weigh rather than an automatic block - which is why it "
-          "ships off and gets recorded instead.", step=0.05),
+    Field("MAX_TOP10_RATE", "Floor", "float", 0.85, "Max top-10 concentration",
+          "On these launchpads concentration is the norm, so this is not a "
+          "line to draw tightly - between 0 and 0.5 the measurement is flat, "
+          "which is why it shipped off for a long time. The EXTREME is a "
+          "different thing: at 0.85 or more the disaster rate measured 28.6% "
+          "against 2.8% across the book. COSTCO and SpaceX both read 0.91 "
+          "while rug_ratio read 0 and is_honeypot read 0, and this was the "
+          "only parsed field that described them. It is cheap - 7 of 2,262 "
+          "entries, 0.3% of the book. Not a profit driver; one failure mode "
+          "removed. 0 = off.", "", step=0.05),
     Field("MAX_DEV_HOLD_RATE", "Floor", "float", 0.85, "Max held by the launch team",
           "GMGN's dev_team_hold_rate: the share of supply the people who "
           "launched it still hold. At 0.9 one wallet can sell the entire "

@@ -566,3 +566,42 @@ def test_zero_turns_the_wait_off(conn):
     s = make_settings(min_looks=0)
     assert screen.judge(screen.look(conn, gmgn_row(), NOW), s,
                         screen.floor_from(s), conn).ok
+
+
+# --- the defaults the COSTCO investigation settled ------------------------
+#
+# A pull request said MAX_TOP10_RATE now shipped at 0.85. The edit did not
+# apply, nothing failed, and the bot ran for hours with the gate off while the
+# Portuguese tooltip described the value it was supposed to have. Nothing
+# pinned it, so nothing noticed.
+
+def test_the_defaults_that_stop_a_costco_are_what_they_claim():
+    from metic.settings import BY_KEY
+    expected = {
+        "MAX_TOP10_RATE": 0.85,      # they read 0.91
+        "MAX_DEV_HOLD_RATE": 0.85,   # they read 0.9136 and 0.9280
+        "MIN_LOOKS": 2,              # both were bought on a first look
+        "MAX_SAME_TICKER": 1.0,
+        "MAX_BUY_SHARE": 0.85,
+        "MIN_SWAPS_RATE": 50.0,
+        "MAX_QUIET_MIN": 1.0,
+    }
+    actual = {k: BY_KEY[k].default for k in expected}
+    assert actual == expected
+
+
+def test_the_measured_preset_agrees_with_the_defaults():
+    """A preset that quietly disagrees with the shipped default means the bot
+    behaves differently depending on whether a button was ever pressed."""
+    from metic import presets
+    from metic.settings import BY_KEY
+    for key, value in presets.PRESETS["measured"]["values"].items():
+        if key in presets.DOMAIN["floor"]:
+            assert BY_KEY[key].default == value, key
+
+
+def test_the_chart_preset_agrees_with_the_defaults():
+    from metic import presets
+    from metic.settings import BY_KEY
+    for key, value in presets.PRESETS["blowoff-guard"]["values"].items():
+        assert BY_KEY[key].default == value, key
