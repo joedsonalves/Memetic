@@ -90,6 +90,8 @@ REMEASURED = {
         "state = 'candidate', reject_reason = '', profiled_at = NULL, "
         "roundtrips = 0, median_hold_min = 0, trades_per_hour = 0, "
         "win_rate = 0, median_pct = 0, median_sol = 0, profile_window_h = 0, "
+        "mean_pct = 0, mean_pct_ex_best = 0, orphan_sells = 0, "
+        "profile_attempts = 0, "
         "screened_at = NULL, realized_usd = 0, roi = 0, buys = 0, sells = 0, "
         "period = '', following_since = NULL, last_signature = '', "
         "copied = 0, dropped_at = NULL"

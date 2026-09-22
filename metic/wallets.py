@@ -184,14 +184,29 @@ def rejected(conn: sqlite3.Connection, limit: int = 25) -> list[dict]:
 
 
 def pending(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
-    """Candidates not yet profiled, most-sighted first.
+    """Candidates not yet profiled, in the order they are worth paying for.
 
-    Profiling costs calls, so the order matters: a wallet seen nine times in
-    our own pools is a better use of one than a wallet seen once.
+    Untried first, then most-sighted: profiling costs about six RPC calls, and
+    a wallet seen nine times in our own pools is a better use of them than one
+    seen once.
+
+    `profile_attempts` leads, and it is there because the obvious alternative
+    is backwards. Ordering by the clock and touching it on a failure moves the
+    wallet that just failed to the FRONT of a most-recent-first queue, so a
+    wallet the node cannot read gets retried every pass forever, ahead of
+    everyone nobody has tried at all.
     """
     return store.rows(
         conn, "SELECT * FROM targets WHERE state = 'candidate' "
-              "ORDER BY sightings DESC, last_seen DESC LIMIT ?", (limit,))
+              "ORDER BY profile_attempts ASC, sightings DESC, last_seen DESC "
+              "LIMIT ?", (limit,))
+
+
+def attempted(conn: sqlite3.Connection, address: str) -> None:
+    """Note that profiling this wallet was tried, whatever came of it."""
+    conn.execute(
+        "UPDATE targets SET profile_attempts = profile_attempts + 1 "
+        "WHERE address = ?", ((address or "").strip(),))
 
 
 def counts(conn: sqlite3.Connection) -> dict[str, int]:

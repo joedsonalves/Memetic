@@ -400,6 +400,84 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "essa e a unica fonte delas que cresce com o quanto o bot ja esta "
         "fazendo, em vez de com quantas chamadas ele pode pagar. Desligado "
         "para de coletar; nao para de seguir quem ja e seguido."),
+    "DT_WINDOW_HOURS": (
+        "Julgar uma carteira sobre",
+        "Quanto do historico da carteira na cadeia e lido para decidir que "
+        "tipo de operador ela e. Mais curto reage mais rapido a uma carteira "
+        "que esfriou e tem menos base; mais longo e mais estavel e pode "
+        "recomendar alguem que parou de operar ontem. Os numeros medidos sao "
+        "relatados contra o periodo em que a carteira foi REALMENTE vista, "
+        "nao contra este numero - uma carteira cujo historico visivel inteiro "
+        "dura vinte minutos nao esteve operando devagar por um dia."),
+    "DT_PROFILE_TRADES": (
+        "Transacoes lidas por carteira",
+        "Quantas transacoes recentes de uma carteira ler ao perfila-la. Esse "
+        "e o custo: uma chamada para a lista mais uma a cada doze transacoes, "
+        "entao 60 da umas seis chamadas e alguns segundos no no publico. Mais "
+        "e uma medicao melhor e uma caca mais lenta."),
+    "DT_MIN_ROUNDTRIPS": (
+        "Ciclos completos no minimo",
+        "Uma compra a partir do nada, seguida de vender tudo de novo. A "
+        "definicao de day trader do PRD comeca aqui, e e o portao que faz "
+        "mais trabalho: quem comprou tres coisas e ainda esta segurando nao "
+        "mostrou uma unica decisao completa. Tambem e um chute - 6 e um "
+        "numero que ninguem mediu ainda, e a historia deste projeto e que "
+        "piso chutado sai errado nas duas direcoes. 0 = desligado."),
+    "DT_MAX_HOLD_MIN": (
+        "Tempo tipico de posicao abaixo de",
+        "A mediana do tempo entre abrir uma posicao e fecha-la. Este e o "
+        "ajuste que separa a Memetic do MemeSol: os alvos do MemeSol seguram "
+        "por umas sessenta HORAS e o buscador dele chama de day trader "
+        "qualquer coisa abaixo de vinte e quatro horas. Em 60 minutos isto "
+        "recusa quase tudo que o MemeSol selecionou, que e exatamente a "
+        "intencao. 0 = desligado."),
+    "DT_MAX_TRANSFER_SHARE": (
+        "Vendas sem compra por baixo, no maximo",
+        "A lista de candidatas do MemeSol esta cheia de carteiras com 5 "
+        "compras contra 131 vendas e 700% de ROI, e elas ficam magnificas em "
+        "qualquer portao de filtragem. Nao sao operadores: receberam tokens - "
+        "airdrop, divisao de taxa, distribuicao - e venderam, entao o lucro "
+        "nao tem custo por baixo e nao ha nada para copiar, porque nunca "
+        "houve uma compra. A cadeia mostra isso na cara, como uma venda a "
+        "partir de um saldo que a carteira nunca foi vista pagando. "
+        "0 = desligado, e este e o que eu deixaria ligado."),
+    "DT_MIN_MEDIAN_PCT": (
+        "Ciclo tipico no minimo",
+        "O retorno mediano de um ciclo completo, em SOL, sobre o que ele "
+        "realmente apostou. Mediana em vez de media de proposito: uma unica "
+        "operacao enorme carrega uma media inteira, e as carteiras que ficam "
+        "melhores numa media sao exatamente as que este projeto nao esta "
+        "cacando. Sai DESLIGADO - uma carteira precisa ser medida antes que "
+        "um piso sobre ela signifique alguma coisa, e este banco ainda nao "
+        "mediu nenhuma. 0 = desligado."),
+    "DT_MIN_WIN_RATE": (
+        "Acerto no minimo",
+        "Que fracao dos ciclos completos terminou no positivo. Sai DESLIGADO, "
+        "e por um motivo que vale saber: taxa de acerto alta e a cara de uma "
+        "carteira que realiza lucros minusculos e segura os prejuizos, que e "
+        "a forma mais comum de parecer bom e perder dinheiro. Leia junto com "
+        "o ciclo tipico, nunca sozinho. 0 = desligado."),
+    "DT_MIN_MEDIAN_SOL": (
+        "Entrada tipica no minimo",
+        "Quanto a carteira costuma colocar numa posicao. Uma carteira "
+        "operando um decimo de SOL ou esta testando, ou nao e alguem cujas "
+        "decisoes carregam informacao. Sai DESLIGADO porque o numero certo "
+        "aqui depende da banca com que se copia, e chutar excluiria as "
+        "carteiras menores e mais rapidas que este projeto quer. "
+        "0 = desligado."),
+    "HUNT_PROFILE_PER_CYCLE": (
+        "Carteiras perfiladas por passada",
+        "Quantas candidatas sao lidas da cadeia a cada vez que a caca roda. "
+        "Pequeno de proposito: copiar uma operacao e sempre mais urgente que "
+        "achar uma carteira nova para copiar, e cada carteira custa umas seis "
+        "chamadas de RPC. 0 = para de perfilar, o que deixa a coleta rodando "
+        "e a pilha de candidatas crescendo."),
+    "HUNT_INTERVAL_SEC": (
+        "Cacar a cada",
+        "O relogio proprio da caca. E trabalho de fundo que deve levar horas "
+        "e custar nada, entao e limitado pelo relogio de parede e nao pelo "
+        "ciclo - um ciclo dura poucos segundos, e rodar isto naquele relogio "
+        "gastaria todo o orcamento de RPC em pesquisa."),
     "MODE": (
         "Modo",
         "manual = operar qualquer coisa que passe no piso. mimetic = copiar "

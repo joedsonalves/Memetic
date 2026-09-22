@@ -23,7 +23,8 @@ import sys
 import time
 from typing import Any
 
-from . import config, gmgn, paper, prices, screen, settings, store, watch
+from . import (config, gmgn, hunt, paper, prices, screen, settings, store,
+               watch)
 from .errors import MeticError, RateLimited
 
 #: In-process scheduling, not history - the database has no business knowing
@@ -117,7 +118,21 @@ def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
             if enrolled:
                 log(f"  watch  {len(enrolled)} refused token(s) enrolled")
 
-        # 3. The watchlist, on its own slow clock. Wrapped, because a research
+        # 3. The hunt, on its own slow clock and wrapped for the same reason
+        #    as the watchlist: finding somebody new to copy is never urgent,
+        #    and it must never be why an exit is late. The collecting half is
+        #    free and happens inside the entry check; this is the half that
+        #    spends RPC calls reading a candidate's history.
+        try:
+            hunted = hunt.tick(conn, s)
+            if any(hunted.values()):
+                log(f"  hunt   {hunted['profiled']} profiled, "
+                    f"{hunted['rejected']} rejected, "
+                    f"{hunted['unreadable']} unreadable")
+        except MeticError as exc:
+            log(f"  hunt   skipped: {exc}")
+
+        # 4. The watchlist, on its own slow clock. Wrapped, because a research
         #    feature must never be the reason an exit is late.
         if due("watch", float(s.watch_sec or 10), now, force):
             try:
@@ -127,7 +142,7 @@ def cycle(conn: sqlite3.Connection, force: bool = False) -> None:
             except MeticError as exc:
                 log(f"  watch  skipped: {exc}")
 
-        # 4. Housekeeping, rarely. The tick table grows by millions a day.
+        # 5. Housekeeping, rarely. The tick table grows by millions a day.
         if due("prune", 3600, now, force) and s.tick_keep_days:
             dropped = prices.prune(conn, int(s.tick_keep_days))
             if dropped:
