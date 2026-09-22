@@ -54,18 +54,36 @@ remainder is the obvious shape.
 
 ## 4. Mimetic mode — copy day-traders found on the chain
 
-From the PRD, still unbuilt. The control group's verdict is that our token
-selection is worth no more than chance. A wallet that already wins skips that
-problem entirely. MemeSol's `chain.py` has the machinery
-(`getSignaturesForAddress`, `getTransaction`, `preTokenBalances` →
-exact sell fractions).
+**Shipped 2026-09-22.** See [[Mimetic mode]] for what it does and what it
+deliberately does not. The argument for it is unchanged: the control group's
+verdict is that our token selection is worth no more than chance, and a
+wallet that already wins skips that problem entirely.
 
-## 5. Better RPC
+What was not obvious going in, and is now written down in
+[[MemeSol's shortlist is the wrong shortlist]]: MemeSol's wallets are worth
+having and its *answers* are not. Its gates refuse "too fast to copy" and
+"too fast to be hunting big shots", which is a precise description of what
+this project wants, so its reject pile was closer to our shortlist than its
+shortlist was.
 
-The public node 429s on batched `getTransaction`, so trade sizes are read from
-5–12 of every 30 swaps. A paid endpoint (Helius, QuickNode) would make the
-depth check complete rather than partial. Not urgent while the count gate does
-the heavy lifting.
+Nothing is measured yet. Run 3 started in this mode with the floors that
+could not be measured before shipping switched off, same discipline as the
+entry filter.
+
+## 5. Better RPC — **now the blocker, not a refinement**
+
+This was filed here as worth doing eventually. [[Mimetic mode]] moved it to
+the front: the public node refuses **77% of a wallet read at 60 signatures
+and 100% at 100**, all of it on `getTransaction`.
+
+`depth.py` survives that because it is sampling — a token's trade rate and
+typical size estimate fine from 5 swaps out of 30. Profiling a wallet does
+not, because a round trip needs *both* ends, so dropping 77% of transactions
+drops almost every round trip rather than 77% of them.
+
+`METIC_RPC` already points wherever it is told. A paid endpoint fixes wallet
+profiling and makes `depth.py`'s sizing complete at the same time. See
+[[The public RPC is what blocks mimetic mode]].
 
 ## 6. Live trading
 

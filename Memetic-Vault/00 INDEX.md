@@ -12,6 +12,7 @@ conflate them.**
 - [[State of play]] — how it runs, the numbers, what is open
 - [[Where the money actually is]] — the honest scoreboard and the three findings
 - [[What we are going to try next]] — the roadmap, in expected-value order
+- [[Mimetic mode]] — trading behind a day trader we found ourselves
 
 ## Measurements
 
@@ -25,6 +26,7 @@ conflate them.**
 - [[What the moving averages actually say]] — no entry trigger, two exclusions
 - [[There is no treated database]] — how to refer to a run, and re-run any measurement
 - [[Archiving a run]] — where the runs went, and what to check after a reset
+- [[The public RPC is what blocks mimetic mode]] — 77% of a wallet read is refused
 
 ## Decisions
 
@@ -54,6 +56,8 @@ conflate them.**
 - [[The test suite started calling the network]]
 - [[The dashboard went blank twice]]
 - [[The impressive number was how I counted]]
+- [[MemeSol's shortlist is the wrong shortlist]]
+- [[A throttled read looked exactly like a quiet wallet]]
 
 ## Sessions
 
