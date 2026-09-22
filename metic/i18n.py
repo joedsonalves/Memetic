@@ -475,6 +475,33 @@ PRESETS_PT = {
         "sobreviveram a um teste fora da amostra saem desligadas. O teto de "
         "liquidez e a peca que demorou mais para eu acreditar: acima de $60k "
         "um token chegou a +50% apenas 2% das vezes."),
+    "blowoff-guard": (
+        "Guarda de exaustao",
+        "A unica coisa que as medias moveis disseram e que sobreviveu a ser "
+        "contada um token por vez. Uma media de 60s 1,10x acima da de 300s E "
+        "com inclinacao de 8%/min por baixo e um movimento vertical sem nada "
+        "embaixo: esses momentos chegam a +50% tanto quanto qualquer outro e "
+        "depois terminam em -46,7%, metade deles colapsando alem de -50%. "
+        "Vale cerca de +2,0 no fim mediano e -1,7 na taxa de colapso, "
+        "consistente em 40 divisoes disjuntas por token. Pouco, e nao vou "
+        "vestir de mais do que e."),
+    "chart-off": (
+        "Sem regras de grafico",
+        "Nada lido do historico de preco do proprio token. Esta e a linha de "
+        "base honesta, nao um recurso: buscadas direito, as medias moveis nao "
+        "acharam gatilho de entrada nenhum - a melhor combinacao moveu o pico "
+        "mediano em -0,3pp quando cada token contou uma vez, e falhou numa "
+        "divisao disjunta por token. Use para medir quanto a guarda acima "
+        "vale de verdade."),
+    "chart-strict": (
+        "Guarda e zona morta",
+        "A guarda de exaustao mais recusar momentos em que nada acontece - as "
+        "duas medias a menos de 3% uma da outra e o ultimo minuto variando "
+        "menos de 1%. Esses chegam a um pico mediano de 4,6% contra 11,6%, e "
+        "colapsam apenas 8% das vezes: sao inofensivos, nao perigosos. "
+        "Exclui-los libera uma VAGA, nao uma perda, entao so vale alguma "
+        "coisa com um teto de tokens abertos definido. Sem ele isto custa "
+        "entradas e nao compra nada."),
     "collect": (
         "Coletar",
         "Pisos de julgamento abertos, pisos de seguranca intocados. Para "
@@ -520,10 +547,12 @@ PAGE_PT: dict[str, str] = {
     "<h2>Recent exits</h2>": "<h2>Saidas recentes</h2>",
     "<h2>Settings</h2>": "<h2>Configuracoes</h2>",
     "<h2>Strategy presets</h2>": "<h2>Estrategias prontas</h2>",
+    'kind: { floor: "Screener and exits", chart: "Chart analysis" } };':
+        'kind: { floor: "Screener e saidas", chart: "Analise grafica" } };',
     "Apply this preset? It overwrites the floor and exit settings. Bankroll, stake, safety floors and the control group are never touched.":
         "Aplicar esta estrategia? Ela sobrescreve as configuracoes de piso e de saida. Banca, aposta, pisos de seguranca e grupo de controle nunca sao tocados.",
     'presetDone: " settings changed",': 'presetDone: " configuracoes mudadas",',
-    'presetSame: "Already set to that" };': 'presetSame: "Ja esta assim" };',
+    'presetSame: "Already set to that",': 'presetSame: "Ja esta assim",',
 
     # money cards
     '"Bankroll", sol(m.bankroll, 3)': '"Banca", sol(m.bankroll, 3)',

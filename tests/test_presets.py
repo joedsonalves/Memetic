@@ -94,3 +94,65 @@ def test_collect_opens_the_judgement_floors_and_not_the_safety_ones(conn):
     assert s.min_swaps_rate == 0         # activity gate off
     assert s.max_rug_ratio > 0           # safety untouched
     assert s.min_looks == 2              # still not bought on a first look
+
+
+# --- two kinds that do not overlap ---------------------------------------
+#
+# Picking a floor used to reset the chart rules underneath it, which made the
+# buttons useless for the thing they exist for: changing one half at a time.
+
+def test_the_two_domains_share_nothing():
+    assert not (presets.DOMAIN["chart"] & presets.DOMAIN["floor"])
+
+
+def test_every_preset_declares_its_kind():
+    for name, preset in presets.PRESETS.items():
+        assert preset["kind"] in presets.DOMAIN, name
+
+
+def test_a_preset_writes_only_its_own_domain():
+    for name, preset in presets.PRESETS.items():
+        domain = presets.DOMAIN[preset["kind"]]
+        for key in presets.applicable(name):
+            assert key in domain, f"{name} ({preset['kind']}) writes {key}"
+
+
+def test_a_chart_preset_leaves_the_floor_alone(conn):
+    presets.apply(conn, "measured")
+    before = settings.load(conn)
+    presets.apply(conn, "chart-off")
+    after = settings.load(conn)
+    assert after.min_liquidity_usd == before.min_liquidity_usd
+    assert after.take_profit_pct == before.take_profit_pct
+    assert after.blowoff_ratio == 0.0
+
+
+def test_a_floor_preset_leaves_the_chart_rules_alone(conn):
+    presets.apply(conn, "chart-strict")
+    before = settings.load(conn)
+    presets.apply(conn, "collect")
+    after = settings.load(conn)
+    assert after.blowoff_ratio == before.blowoff_ratio
+    assert after.dead_zone_vol_pct == before.dead_zone_vol_pct
+    assert after.min_liquidity_usd == 4_000.0
+
+
+def test_the_two_can_be_combined_in_either_order(conn):
+    presets.apply(conn, "collect"); presets.apply(conn, "blowoff-guard")
+    one = settings.load(conn).as_dict()
+    other = store.connect(":memory:")
+    try:
+        presets.apply(other, "blowoff-guard"); presets.apply(other, "collect")
+        assert settings.load(other).as_dict() == one
+    finally:
+        other.close()
+
+
+def test_there_is_a_chart_preset_that_turns_everything_off(conn):
+    """The honest baseline. Searched properly the moving averages found no
+    entry trigger at all, so being able to run without them is not a
+    fallback - it is how the guard gets measured."""
+    presets.apply(conn, "chart-off")
+    s = settings.load(conn)
+    assert s.blowoff_ratio == 0 and s.blowoff_slope_pct == 0
+    assert s.dead_zone_vol_pct == 0
