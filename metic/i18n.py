@@ -390,6 +390,16 @@ FIELDS_PT: dict[str, tuple[str, str]] = {
         "Uma entrada de controle pula os pisos de *julgamento* - liquidez, "
         "capitalizacao, idade - mas nunca os de seguranca. Comprar um "
         "honeypot conhecido pela ciencia nao e ciencia, e doacao."),
+    "HUNT_FROM_POOLS": (
+        "Coletar carteiras enquanto opera",
+        "Toda checagem de entrada ja busca as transacoes da pool do token, "
+        "para medir o tamanho dos swaps. Essas transacoes dizem quem fez cada "
+        "um, e quem esta operando um token que passou no nosso proprio piso "
+        "esta operando o nosso mercado. Entao as carteiras candidatas do modo "
+        "mimetico chegam de graca - sem chamada a mais, sem espera a mais - e "
+        "essa e a unica fonte delas que cresce com o quanto o bot ja esta "
+        "fazendo, em vez de com quantas chamadas ele pode pagar. Desligado "
+        "para de coletar; nao para de seguir quem ja e seguido."),
     "MODE": (
         "Modo",
         "manual = operar qualquer coisa que passe no piso. mimetic = copiar "
@@ -521,6 +531,7 @@ GROUPS_PT = {
     "Depth": "Profundidade",
     "Research": "Pesquisa",
     "Execution": "Execucao",
+    "Mimetic": "Mimetico",
 }
 
 
