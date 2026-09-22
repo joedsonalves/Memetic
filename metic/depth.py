@@ -76,6 +76,11 @@ class Depth:
     buys: int = 0
     sells: int = 0
     saturated: bool = False  # the window held more swaps than one call returns
+    #: Who made the swaps that could be read. A byproduct of a call already
+    #: being paid for, and the free half of finding day traders: whoever is
+    #: trading a token that cleared our floor is trading our market. Nothing
+    #: here judges them - `hunt.py` does that, later and off the hot path.
+    traders: tuple[str, ...] = ()
 
     @property
     def per_10s(self) -> float:
@@ -138,7 +143,7 @@ def signatures(pair: str, limit: int = SIGNATURE_LIMIT) -> list[dict]:
 
 
 def trade_sizes(pair_sigs: list[str], token: str,
-                token_price: float) -> tuple[list[float], int, int]:
+                token_price: float) -> tuple[list[float], int, int, list[str]]:
     """The USD size of each swap, read from the pool's own token balance.
 
     The first attempt read the signer's SOL delta and returned $0.42, $0.01
@@ -161,9 +166,15 @@ def trade_sizes(pair_sigs: list[str], token: str,
     Returns every size it could read, because the average alone hides the
     thing worth seeing: ten trades of fifty cents and ten trades of a
     thousand dollars are not the same token, and they have the same count.
+
+    It also returns **who** made each swap it could read. That costs nothing
+    - the transaction is already in hand and the fee payer is the first
+    account key - and it is where mimetic mode's candidate wallets come from.
+    Anyone trading a token that cleared our own floor is, by definition,
+    trading our market.
     """
     if not pair_sigs or token_price <= 0:
-        return [], 0, 0
+        return [], 0, 0, []
     batch = [{"jsonrpc": "2.0", "id": i, "method": "getTransaction",
               "params": [s, {"encoding": "jsonParsed",
                              "maxSupportedTransactionVersion": 0}]}
@@ -171,11 +182,12 @@ def trade_sizes(pair_sigs: list[str], token: str,
     try:
         out = _post(config.RPC_URL, batch, timeout=45)
     except MeticError:
-        return [], 0, 0
+        return [], 0, 0, []
     if not isinstance(out, list):
-        return [], 0, 0
+        return [], 0, 0, []
 
     sizes: list[float] = []
+    traders: list[str] = []
     buys = sells = 0
     for item in out:
         result = (item or {}).get("result") or {}
@@ -194,12 +206,21 @@ def trade_sizes(pair_sigs: list[str], token: str,
         if delta == 0:
             continue        # not a swap in this token
         sizes.append(abs(delta) * token_price)
+        # The fee payer is the first account key, and on a swap that is the
+        # trader - whoever routed it still paid for it.
+        keys = ((result.get("transaction") or {}).get("message") or {}
+                ).get("accountKeys") or []
+        if keys:
+            first = keys[0]
+            payer = first.get("pubkey") if isinstance(first, dict) else first
+            if payer:
+                traders.append(str(payer))
         # The pool GAINS tokens when someone sells into it.
         if delta > 0:
             sells += 1
         else:
             buys += 1
-    return sizes, buys, sells
+    return sizes, buys, sells, traders
 
 
 def measure(conn: sqlite3.Connection, token: str, window_sec: int,
@@ -214,9 +235,9 @@ def measure(conn: sqlite3.Connection, token: str, window_sec: int,
     times = [s["blockTime"] for s in sigs]
     newest = max(times)
     in_window = [s for s in sigs if newest - s["blockTime"] <= window_sec]
-    sizes, buys, sells = (trade_sizes([s["signature"] for s in in_window],
-                                      token, token_price)
-                          if token_price else ([], 0, 0))
+    sizes, buys, sells, traders = (
+        trade_sizes([s["signature"] for s in in_window], token, token_price)
+        if token_price else ([], 0, 0, []))
     sizes.sort()
     avg = sum(sizes) / len(sizes) if sizes else 0.0
     median = sizes[len(sizes) // 2] if sizes else 0.0
@@ -229,6 +250,7 @@ def measure(conn: sqlite3.Connection, token: str, window_sec: int,
     return Depth(trades=len(in_window), window_sec=window_sec, avg_usd=avg,
                  median_usd=median, tiny_share=tiny, read=len(sizes),
                  buys=buys, sells=sells, covered_sec=covered,
+                 traders=tuple(dict.fromkeys(traders)),
                  saturated=len(sigs) >= SIGNATURE_LIMIT and covered <= window_sec)
 
 

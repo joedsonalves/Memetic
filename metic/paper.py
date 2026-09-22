@@ -27,7 +27,8 @@ from typing import Any
 
 import hashlib
 
-from . import depth, guard, ladder as ladder_mod, prices, screen, signals, store, trail
+from . import (depth, guard, hunt, ladder as ladder_mod, prices, screen,
+               signals, store, trail)
 from .errors import MeticError
 from .ladder import Ladder, Rung
 
@@ -485,6 +486,18 @@ def depth_of(conn: sqlite3.Connection, s: Any, token: str,
                                  token_price=price)
     except (MeticError, OSError):
         measured = None
+
+    # The transactions are already in hand and they say who made each swap.
+    # Anyone trading a token that got this far is trading our market, so the
+    # candidate wallets for mimetic mode cost nothing here - no extra call
+    # and no extra wait. Wrapped, because collecting research must never be
+    # the reason an entry check fails.
+    if measured and s.hunt_from_pools:
+        try:
+            hunt.from_pool(conn, measured.traders)
+        except sqlite3.Error:
+            pass
+
     return depth.verdict(measured, s)
 
 

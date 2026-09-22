@@ -334,6 +334,18 @@ FIELDS: tuple[Field, ...] = (
           "cap, age - but never the safety ones. Buying a known honeypot for "
           "science is not science, it is a donation."),
 
+    # --- mimetic ----------------------------------------------------------
+    Field("HUNT_FROM_POOLS", "Mimetic", "bool", True, "Collect wallets while trading",
+          "Every entry check already fetches the transactions on a token's "
+          "pool, to size the swaps. Those transactions say who made each one, "
+          "and whoever is trading a token that cleared our own floor is "
+          "trading our market. So the candidate wallets for mimetic mode "
+          "arrive for nothing - no extra call, no extra wait - and this is "
+          "the only source of them that scales with how much the bot is "
+          "already doing rather than with how many calls it can afford. Off "
+          "stops collecting; it does not stop following anyone already "
+          "followed."),
+
     Field("MODE", "Execution", "choice", "manual", "Mode",
           "manual = trade anything that clears the floor. mimetic = copy the "
           "entries of a day trader found on-chain, with my own exits still "

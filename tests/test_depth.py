@@ -104,5 +104,5 @@ def test_the_window_is_reported_as_a_rate():
 def test_sizing_needs_a_price_to_mean_anything():
     # A token delta is not a dollar until something says what the token is
     # worth, and guessing would be worse than declining to measure.
-    assert depth.trade_sizes(["sig"], "MINT", token_price=0) == ([], 0, 0)
-    assert depth.trade_sizes([], "MINT", token_price=200) == ([], 0, 0)
+    assert depth.trade_sizes(["sig"], "MINT", token_price=0) == ([], 0, 0, [])
+    assert depth.trade_sizes([], "MINT", token_price=200) == ([], 0, 0, [])
