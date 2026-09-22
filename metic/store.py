@@ -290,6 +290,20 @@ MIGRATIONS = (
     ("observations", "buy_share", "REAL"),
     ("observations", "dev_hold_rate", "REAL"),
     ("ladders", "max_losses", "INTEGER NOT NULL DEFAULT 0"),
+    # An average beside the same average without its largest contributor.
+    # One round trip can carry a wallet's mean entirely, and a wallet whose
+    # mean collapses without its best is a swing trader in costume.
+    ("targets", "mean_pct", "REAL NOT NULL DEFAULT 0"),
+    ("targets", "mean_pct_ex_best", "REAL NOT NULL DEFAULT 0"),
+    # Sells with no buy under them: the 5-buys-131-sells shape.
+    ("targets", "orphan_sells", "INTEGER NOT NULL DEFAULT 0"),
+    # How many times profiling this wallet has been attempted, successful or
+    # not. It orders the queue, and it exists because overloading `last_seen`
+    # for that got it backwards: touching the clock on a wallet that could
+    # not be read moved it to the FRONT of a most-recent-first queue, so an
+    # unreadable wallet would have been retried forever, every pass, ahead of
+    # every wallet nobody had tried yet.
+    ("targets", "profile_attempts", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 #: Tables added after the first release. `MIGRATIONS` adds columns; a whole

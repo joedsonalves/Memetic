@@ -346,6 +346,80 @@ FIELDS: tuple[Field, ...] = (
           "stops collecting; it does not stop following anyone already "
           "followed."),
 
+    Field("DT_WINDOW_HOURS", "Mimetic", "float", 24.0, "Judge a wallet over",
+          "How far back a wallet's chain history is read when deciding what "
+          "kind of trader it is. Shorter reacts faster to a wallet that has "
+          "gone cold and has less to go on; longer is steadier and can "
+          "recommend somebody who stopped trading yesterday. The measured "
+          "figures are reported against the span the wallet was ACTUALLY "
+          "seen over, not against this number - a wallet whose whole visible "
+          "history is twenty minutes long has not been trading slowly for a "
+          "day.", "h", step=1),
+    Field("DT_PROFILE_TRADES", "Mimetic", "int", 60, "Transactions read per wallet",
+          "How many of a wallet's recent transactions to read when profiling "
+          "it. This is the cost: one call for the list plus one per twelve "
+          "transactions, so 60 is about six calls and a few seconds on the "
+          "public node. More is a better measurement and a slower hunt.",
+          step=12),
+    Field("DT_MIN_ROUNDTRIPS", "Mimetic", "int", 6, "Complete round trips at least",
+          "A buy into nothing, followed by selling it all again. The PRD's "
+          "definition of a day trader starts here, and it is the gate that "
+          "does the most work: somebody who bought three things and is still "
+          "holding them has not shown a single completed decision. It is "
+          "also a guess - 6 is a number nobody has measured yet, and this "
+          "project's own history is that guessed floors turn out wrong in "
+          "both directions. 0 = off.", step=1),
+    Field("DT_MAX_HOLD_MIN", "Mimetic", "float", 60.0, "Typical hold under",
+          "The median time between opening a position and closing it. This "
+          "is the setting that separates Memetic from MemeSol: MemeSol's "
+          "targets hold for about sixty HOURS and its finder calls anything "
+          "under twenty-four hours a day trader. At 60 minutes this refuses "
+          "almost everything MemeSol shortlisted, which is the intent. "
+          "0 = off.", "min", step=5),
+    Field("DT_MAX_TRANSFER_SHARE", "Mimetic", "float", 50.0,
+          "Sells with no buy under them, at most",
+          "MemeSol's candidate list is full of wallets showing 5 buys "
+          "against 131 sells at 700% ROI, and they look magnificent to any "
+          "screening gate. They are not traders: they received tokens - an "
+          "airdrop, a fee share, a distribution - and sold them, so the "
+          "profit has no cost under it and there is nothing to copy, because "
+          "there was never a buy. The chain shows it plainly as a sell out "
+          "of a balance the wallet was never seen paying for. 0 = off, and "
+          "this is the one here I would leave on.", "%", step=5),
+    Field("DT_MIN_MEDIAN_PCT", "Mimetic", "float", 0.0, "Typical round trip at least",
+          "The median return of a completed round trip, in SOL, on what it "
+          "actually staked. A median rather than an average on purpose: one "
+          "enormous trade can carry a mean entirely, and the wallets that "
+          "look best on a mean are exactly the ones this project is not "
+          "hunting. Ships OFF - a wallet has to be measured before a floor "
+          "on it means anything, and this database has measured none yet. "
+          "0 = off.", "%", step=0.5),
+    Field("DT_MIN_WIN_RATE", "Mimetic", "float", 0.0, "Wins at least",
+          "What share of its completed round trips ended up. Ships OFF, and "
+          "for a reason worth knowing: a high win rate is what a wallet "
+          "taking tiny profits and holding its losers looks like, and that "
+          "is the most common way to look good and lose money. Read it "
+          "beside the typical round trip, never alone. 0 = off.", "%", step=5),
+    Field("DT_MIN_MEDIAN_SOL", "Mimetic", "float", 0.0, "Typical entry at least",
+          "How much the wallet usually puts into a position. A wallet "
+          "trading a tenth of a SOL is either testing or is not somebody "
+          "whose decisions carry information. Ships OFF because the right "
+          "number here depends on the bankroll being copied with, and "
+          "guessing it would exclude the smaller, faster wallets this "
+          "project actually wants. 0 = off.", "SOL", step=0.1),
+    Field("HUNT_PROFILE_PER_CYCLE", "Mimetic", "int", 2, "Wallets profiled per pass",
+          "How many candidates are read off the chain each time the hunt "
+          "runs. Deliberately small: copying a trade is always more urgent "
+          "than finding a new wallet to copy, and each wallet is about six "
+          "RPC calls. 0 = stop profiling, which leaves collection running "
+          "and the candidate pile growing.", step=1),
+    Field("HUNT_INTERVAL_SEC", "Mimetic", "float", 120.0, "Hunt every",
+          "The hunt's own clock. It is background work that should take "
+          "hours and cost nothing, so it is bounded by the wall clock rather "
+          "than by the cycle - a cycle is a few seconds long, and running "
+          "this on that clock would spend the whole RPC budget on research.",
+          "s", step=30),
+
     Field("MODE", "Execution", "choice", "manual", "Mode",
           "manual = trade anything that clears the floor. mimetic = copy the "
           "entries of a day trader found on-chain, with my own exits still "
