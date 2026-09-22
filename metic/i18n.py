@@ -499,6 +499,11 @@ PAGE_PT: dict[str, str] = {
     "<h2>What the floor refused ": "<h2>O que o piso recusou ",
     "<h2>Recent exits</h2>": "<h2>Saidas recentes</h2>",
     "<h2>Settings</h2>": "<h2>Configuracoes</h2>",
+    "<h2>Strategy presets</h2>": "<h2>Estrategias prontas</h2>",
+    "Apply this preset? It overwrites the floor and exit settings. Bankroll, stake, safety floors and the control group are never touched.":
+        "Aplicar esta estrategia? Ela sobrescreve as configuracoes de piso e de saida. Banca, aposta, pisos de seguranca e grupo de controle nunca sao tocados.",
+    'presetDone: " settings changed",': 'presetDone: " configuracoes mudadas",',
+    'presetSame: "Already set to that" };': 'presetSame: "Ja esta assim" };',
 
     # money cards
     '"Bankroll", sol(m.bankroll, 3)': '"Banca", sol(m.bankroll, 3)',
@@ -678,10 +683,10 @@ PAGE_PT: dict[str, str] = {
         '["Token", "Apostado", "Devolvido", "Resultado", "Salto do stop", "Motivo", "Quando"]',
 
     # settings + toasts
-    ">save settings</button>": ">salvar configuracoes</button>",
-    "takes effect on the next cycle — no restart":
-        "vale a partir do proximo ciclo — sem reiniciar",
-    '"Saved: "': '"Salvo: "',
+    ">save settings</button>": ">salvar tudo</button>",
+    'const T = { saved: "Saved:",': 'const T = { saved: "Salvo:",',
+    "saved as you change them — the button is for all at once":
+        "salvas conforme voce muda — o botao e para todas de uma vez",
     '"Nothing changed"': '"Nada mudou"',
     '"Submit a market sell for this entry now?\\n\\nThis spends real money and "\n      + "cannot be undone."':
         '"Enviar uma venda a mercado para esta entrada agora?\\n\\nIsto gasta dinheiro "\n      + "de verdade e nao pode ser desfeito."',
