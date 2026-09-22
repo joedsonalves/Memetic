@@ -106,3 +106,17 @@ def test_sizing_needs_a_price_to_mean_anything():
     # worth, and guessing would be worse than declining to measure.
     assert depth.trade_sizes(["sig"], "MINT", token_price=0) == ([], 0, 0, [])
     assert depth.trade_sizes([], "MINT", token_price=200) == ([], 0, 0, [])
+
+
+def test_the_pool_reader_asks_for_version_1_transactions(monkeypatch):
+    # Asked for version 0, the node answers every v1 transaction with an error
+    # item, and the sizing read those as swaps that moved nothing.
+    asked = []
+
+    def fake_post(url, body, timeout=30):
+        asked.extend(call["params"][1]["maxSupportedTransactionVersion"] for call in body)
+        return []
+
+    monkeypatch.setattr(depth, "_post", fake_post)
+    depth.trade_sizes(["a", "b"], "TOKEN", 1.0)
+    assert asked and min(asked) >= 1

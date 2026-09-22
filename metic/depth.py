@@ -56,6 +56,18 @@ SIGNATURE_LIMIT = 100
 #: getTransaction in 0.85s against the public node, versus thirty round trips.
 BATCH_LIMIT = 12
 
+#: The newest transaction format `getTransaction` is asked to return.
+#:
+#: It was 0. Solana has a version 1 format now, and asked for 0 the node
+#: answers a v1 transaction with an error in place of it: `-32015 Transaction
+#: version (1) is not supported by the requesting client`. Inside a batch that
+#: error is one item with no `result`, which the sizing below reads as a
+#: transaction that moved no token - so every v1 swap on a pool was dropped
+#: from the depth reading as if it had not happened. MemeSol found the same
+#: bug on its wallet reader, where it had hidden two of three copied wallets
+#: for two days. The parsed v1 shape is the one this code already reads.
+MAX_TX_VERSION = 1
+
 #: A trade smaller than this is not someone taking a position. Measured on a
 #: token up 250% with $100k of liquidity, real swaps ran $45 to $1,102 - and
 #: alongside them sat trades of $0.58. Ten trades of fifty cents and ten
@@ -177,7 +189,7 @@ def trade_sizes(pair_sigs: list[str], token: str,
         return [], 0, 0, []
     batch = [{"jsonrpc": "2.0", "id": i, "method": "getTransaction",
               "params": [s, {"encoding": "jsonParsed",
-                             "maxSupportedTransactionVersion": 0}]}
+                             "maxSupportedTransactionVersion": MAX_TX_VERSION}]}
              for i, s in enumerate(pair_sigs[:BATCH_LIMIT])]
     try:
         out = _post(config.RPC_URL, batch, timeout=45)
