@@ -10,7 +10,17 @@ import sqlite3
 
 import pytest
 
-from metic import archive, store
+from metic import archive, chain, store, wallets
+
+ADDRESS = "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1"
+MINT = "EqFG72Z35r8cAV8mKu3UK2L8NUTR1ZNyMr88E4BnwN8Q"
+
+
+def _trade() -> chain.Trade:
+    return chain.Trade(signature="sig-1", wallet=ADDRESS, side="buy",
+                       mint=MINT, amount=1_000.0, balance_before=0.0,
+                       balance_after=1_000.0, fraction=None, sol_delta=-1.0,
+                       at=1_700_000_000)
 
 
 @pytest.fixture()
@@ -142,3 +152,85 @@ def test_a_reset_database_still_works(db):
     store.insert(db, "ticks", {"token": "fresh", "at": 9, "price": 2.0})
     assert store.rows(db, "SELECT * FROM ticks")[0]["token"] == "fresh"
     store.beat(db, "")
+
+
+# --- the mimetic tables --------------------------------------------------
+
+def test_what_a_wallet_did_is_run_data(db):
+    """`wallet_trades` is the wallet-side twin of `observations`, and it
+    belongs to the run that recorded it."""
+    conn = db
+    wallets.see(conn, ADDRESS, "pool")
+    wallets.record(conn, _trade())
+    archive.run(conn, label="test")
+    assert store.row(conn, "SELECT COUNT(*) n FROM wallet_trades")["n"] == 0
+
+
+def test_the_wallets_themselves_survive_a_reset(db):
+    """Finding a wallet costs days of watching. A pool address costs one
+    call - that is why they are on different piles."""
+    conn = db
+    wallets.see(conn, ADDRESS, "pool")
+    wallets.see(conn, ADDRESS, "pool")
+    archive.run(conn, label="test")
+    kept = wallets.get(conn, ADDRESS)
+    assert kept is not None
+    assert kept["sightings"] == 2
+    assert kept["source"] == "pool"
+
+
+def test_a_judgement_made_by_the_old_rule_does_not_survive(db):
+    """A run ends because the rule changed. A wallet still marked 'following'
+    afterwards is one the new rule never examined, being copied while the
+    dashboard says it was profiled."""
+    conn = db
+    wallets.see(conn, ADDRESS, "pool")
+    wallets.profiled(conn, ADDRESS, {"roundtrips": 22, "median_hold_min": 6.0,
+                                     "trades_per_hour": 3.0, "win_rate": 0.61,
+                                     "median_pct": 5.5, "median_sol": 0.4,
+                                     "profile_window_h": 24.0})
+    wallets.follow(conn, ADDRESS)
+    wallets.set_cursor(conn, ADDRESS, "sig-from-the-old-run")
+
+    archive.run(conn, label="test")
+
+    back = wallets.get(conn, ADDRESS)
+    assert back["state"] == "candidate"
+    assert back["roundtrips"] == 0
+    assert back["win_rate"] == 0
+    assert back["profiled_at"] is None
+    assert back["following_since"] is None
+    # The cursor goes too: a cursor kept across a reset would have the new run
+    # start reading a wallet from wherever the old one stopped.
+    assert back["last_signature"] == ""
+
+
+def test_a_refusal_by_the_old_rule_does_not_survive_either(db):
+    """Rejections are as much the old rule's opinion as the profiles are, and
+    a wallet the new rule would have taken must get its chance."""
+    conn = db
+    wallets.see(conn, ADDRESS, "pool")
+    wallets.reject(conn, ADDRESS, "holds 40 minutes, floor 15")
+    archive.run(conn, label="test")
+    back = wallets.get(conn, ADDRESS)
+    assert back["state"] == "candidate"
+    assert back["reject_reason"] == ""
+
+
+def test_the_archive_keeps_the_wallets_the_live_database_forgets(db):
+    """Stripping the live row is only safe because the archive holds the
+    whole thing - profile, state and all."""
+    conn = db
+    wallets.see(conn, ADDRESS, "pool")
+    wallets.profiled(conn, ADDRESS, {"roundtrips": 22, "win_rate": 0.61})
+    wallets.follow(conn, ADDRESS)
+    result = archive.run(conn, label="test")
+
+    saved = sqlite3.connect(f"file:{result['archive']}?mode=ro", uri=True)
+    saved.row_factory = sqlite3.Row
+    try:
+        row = saved.execute("SELECT * FROM targets").fetchone()
+    finally:
+        saved.close()
+    assert row["state"] == "following"
+    assert row["roundtrips"] == 22
